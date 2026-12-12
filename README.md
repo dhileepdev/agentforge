@@ -17,3 +17,24 @@ Codex uses AGENTS.md; Claude uses CLAUDE.md; Cursor uses .cursor/rules; Gemini u
 Six blueprints are planning templates, not runnable applications. Eight skills are reusable instructions, not persistent processes. Persistence is Git-backed project state. No autonomous execution, remote repository creation or cloud deployment is included.
 ## Versioning
 Review changes in this repository and commit new versions. Consumer repositories should review and merge upstream changes explicitly. Never put credentials, private exports or tokens in project context.
+
+## v0.2.0 Go CLI
+
+Requires Go 1.22+, Git and Bash. No external Go modules required.
+
+```sh
+export AGENTFORGE_HOME="$PWD" # from toolkit root
+mkdir -p "$HOME/.local/bin"
+go build -o "$HOME/.local/bin/agentforge" ./cmd/agentforge
+export PATH="$HOME/.local/bin:$PATH"
+agentforge doctor
+agentforge init --blueprint ai-agent "$HOME/Projects/SentinelAI"
+agentforge list
+agentforge status SentinelAI
+agentforge resume SentinelAI
+agentforge checkpoint --note 'Describe actual work and checks' SentinelAI
+agentforge validate SentinelAI
+agentforge sync SentinelAI
+```
+
+Remove any v0.1 shell function named agentforge (`unset -f agentforge` and remove its definition from ~/.zshrc). Persist PATH and AGENTFORGE_HOME in ~/.zshrc. Use `register --name NAME PATH` to register without installing files. Flags precede paths. Registry defaults to ~/.config/agentforge/projects.json; override with AGENTFORGE_CONFIG_DIR. Registry writes are atomic but concurrent writers are not supported. Checkpoints append session records with Git evidence and user-reported notes; they do not run tests, update task completion, or commit. Review state and handoff manually or with the coding agent. Run `bash scripts/test.sh` and `bash scripts/test-cli.sh` to verify. Use trusted local repositories and do not put secrets in checkpoint notes. Existing shell scripts are retained.
