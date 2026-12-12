@@ -1,0 +1,1 @@
+Read the canonical project AGENTS.md and .agentforge/AGENTS.md, then .project/CONTEXT.md, STATE.md, TASKS.md and HANDOFF.md. Load relevant .agents/skills/*/SKILL.md explicitly if not discovered automatically. Preserve existing instructions and report conflicts.
