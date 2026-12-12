@@ -25,3 +25,33 @@ func TestPreserve(t *testing.T) {
 		t.Fatal("custom overwritten")
 	}
 }
+
+func TestUpgradeBaseline(t *testing.T) {
+	h, p := t.TempDir(), t.TempDir()
+	src := filepath.Join(h, "skills/a/SKILL.md")
+	os.MkdirAll(filepath.Dir(src), 0700)
+	write := func(path, value string) {
+		t.Helper()
+		if e := os.WriteFile(path, []byte(value), 0600); e != nil {
+			t.Fatal(e)
+		}
+	}
+	write(filepath.Join(h, "VERSION"), "1")
+	write(src, "old")
+	if e := Run(h, p, "upgrade"); e != nil {
+		t.Fatal(e)
+	}
+	custom := filepath.Join(p, ".claude/skills/a/SKILL.md")
+	write(custom, "custom")
+	write(src, "new")
+	write(filepath.Join(h, "VERSION"), "2")
+	if e := Run(h, p, "upgrade"); e != nil {
+		t.Fatal(e)
+	}
+	for path, want := range map[string]string{custom: "custom", filepath.Join(p, ".agents/skills/a/SKILL.md"): "new"} {
+		b, e := os.ReadFile(path)
+		if e != nil || string(b) != want {
+			t.Fatalf("%s: %s %v", path, b, e)
+		}
+	}
+}
