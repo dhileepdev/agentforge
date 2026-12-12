@@ -38,3 +38,28 @@ agentforge sync SentinelAI
 ```
 
 Remove any v0.1 shell function named agentforge (`unset -f agentforge` and remove its definition from ~/.zshrc). Persist PATH and AGENTFORGE_HOME in ~/.zshrc. Use `register --name NAME PATH` to register without installing files. Flags precede paths. Registry defaults to ~/.config/agentforge/projects.json; override with AGENTFORGE_CONFIG_DIR. Registry writes are atomic but concurrent writers are not supported. Checkpoints append session records with Git evidence and user-reported notes; they do not run tests, update task completion, or commit. Review state and handoff manually or with the coding agent. Run `bash scripts/test.sh` and `bash scripts/test-cli.sh` to verify. Use trusted local repositories and do not put secrets in checkpoint notes. Existing shell scripts are retained.
+
+## v0.3.0 structured context
+
+Install with `bash scripts/install.sh`. Remove legacy shell wrappers manually; the installer does not edit shell startup files. Use `type -a agentforge` to confirm resolution.
+
+Existing commands and registry format remain supported. New commands use flags after the subcommand:
+
+```sh
+agentforge task add --project SocialHub --id SH-001 --title 'Validate library' --check 'npm test'
+agentforge task add --project SocialHub --id SH-002 --title 'Build' --deps SH-001 --check 'npm run build'
+agentforge task next --project SocialHub
+agentforge task start --project SocialHub --id SH-001
+agentforge task verify --project SocialHub --id SH-001
+agentforge task list --project SocialHub
+agentforge context inspect --project SocialHub
+agentforge context reconcile --project SocialHub
+agentforge status --all
+agentforge skills outdated --project SocialHub
+agentforge skills diff --project SocialHub
+agentforge skills upgrade --project SocialHub
+```
+
+Task state lives in `.project/tasks.json`; existing Markdown remains untouched and must be reconciled manually. Adding a task is an explicit approval to track it, not to execute it. Verify executes the stored shell command with your local privileges: inspect it first, never verify untrusted repositories. Checks time out after five minutes; exit status and timestamp are stored, output is streamed, not archived. Verification is conservatively invalidated by changes to non-ignored Git-visible files outside `.project/`; ignored files, environment, external dependencies and submodules are not covered. Reconcile resets stale verified tasks to pending. Dependencies must exist before adding a task. A directory lock serializes task operations; remove a stale lock only after confirming no process is active. Registry concurrency remains a limitation.
+
+Skill comparison uses SHA-256 against the installed toolkit VERSION; diff prints hashes, not line diffs. Upgrade fills missing files only and preserves all differing files; no historical per-skill baseline or automatic replacement is implemented. Review changes manually. No agent execution or automatic commits.
