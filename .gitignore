@@ -5,3 +5,5 @@
 *.pem
 *.key
 coverage.out
+.project/*.flock
+.project/evidence/

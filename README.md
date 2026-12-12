@@ -63,3 +63,15 @@ agentforge skills upgrade --project SocialHub
 Task state lives in `.project/tasks.json`; existing Markdown remains untouched and must be reconciled manually. Adding a task is an explicit approval to track it, not to execute it. Verify executes the stored shell command with your local privileges: inspect it first, never verify untrusted repositories. Checks time out after five minutes; exit status and timestamp are stored, output is streamed, not archived. Verification is conservatively invalidated by changes to non-ignored Git-visible files outside `.project/`; ignored files, environment, external dependencies and submodules are not covered. Reconcile resets stale verified tasks to pending. Dependencies must exist before adding a task. A directory lock serializes task operations; remove a stale lock only after confirming no process is active. Registry concurrency remains a limitation.
 
 Skill comparison uses SHA-256 against the installed toolkit VERSION; diff prints hashes, not line diffs. Upgrade fills missing files only and preserves all differing files; no historical per-skill baseline or automatic replacement is implemented. Review changes manually. No agent execution or automatic commits.
+
+## v0.3.1 hardening
+
+Upgrade with `bash scripts/install.sh`, update AGENTFORGE_HOME, remove the old shell function, and verify `agentforge version` returns 0.3.1. Do not run older binaries concurrently with this release.
+
+- `task verify` retains each completed attempt in `.project/evidence/run-*.log` and matching `.json` metadata. Logs may contain secrets; review before sharing. Interrupted attempts may leave orphan logs. No retention policy is automatic.
+- `context reconcile` refreshes a marked task snapshot in STATE.md, TASKS.md and HANDOFF.md; prose outside markers is preserved. JSON remains authoritative. This is one-way reconciliation, not a Markdown parser. Files are individually atomic, not a multi-file transaction.
+- `skills upgrade` records per-path release/hash baselines in `.project/skills-manifest.json`. Matching or missing files establish baselines; unchanged baseline files upgrade automatically; customized or unknown divergent files are preserved. This is conservative three-way classification, not automatic text merging. `skills diff` displays unified local/upstream diffs.
+- Registry, tasks and skills use local Unix advisory locks. Locks release automatically on process exit; persistent `.flock` files must not be deleted while any process may use them. For old `tasks.json.lock` directories, stop all old processes and use `rmdir .project/tasks.json.lock` only after confirming no writer remains. Locks do not coordinate external editors or old binaries.
+- Add `.project/*.flock` and `.project/evidence/` to local Git excludes if appropriate; keep evidence private and back it up separately. Never commit secret-bearing logs.
+
+Run `go vet ./...`, `go test -race ./...`, `bash scripts/test.sh`, `bash scripts/test-cli.sh`, and `bash scripts/test-hardening.sh`. CI is configured for Linux and macOS; remote execution is not implied.

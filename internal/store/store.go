@@ -1,0 +1,54 @@
+// Package store provides local Unix advisory locks and atomic durable writes.
+package store
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"syscall"
+	"time"
+)
+
+func Lock(path string) (func(), error) {
+	if e := os.MkdirAll(filepath.Dir(path), 0700); e != nil {
+		return nil, e
+	}
+	f, e := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0600)
+	if e != nil {
+		return nil, e
+	}
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		e = syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
+		if e == nil {
+			return func() { syscall.Flock(int(f.Fd()), syscall.LOCK_UN); f.Close() }, nil
+		}
+		if e != syscall.EWOULDBLOCK && e != syscall.EAGAIN {
+			f.Close()
+			return nil, e
+		}
+		if time.Now().After(deadline) {
+			f.Close()
+			return nil, fmt.Errorf("lock busy: %s", path)
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+}
+func Write(path string, b []byte) error {
+	f, e := os.CreateTemp(filepath.Dir(path), ".af-write-*")
+	if e != nil {
+		return e
+	}
+	defer os.Remove(f.Name())
+	if _, e = f.Write(b); e == nil {
+		e = f.Sync()
+	}
+	ce := f.Close()
+	if e != nil {
+		return e
+	}
+	if ce != nil {
+		return ce
+	}
+	return os.Rename(f.Name(), path)
+}

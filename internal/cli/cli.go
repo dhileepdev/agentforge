@@ -3,6 +3,7 @@ package cli
 import (
 	"agentforge/internal/engine"
 	"agentforge/internal/skills"
+	"agentforge/internal/store"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -15,7 +16,7 @@ import (
 	"time"
 )
 
-const version = "0.3.0"
+const version = "0.3.1"
 
 type Project struct {
 	Path      string `json:"path"`
@@ -107,6 +108,15 @@ func register(name, p, b string) error {
 	if root != a {
 		return errors.New("register the repository root, not a subdirectory")
 	}
+	rp, e := registryPath()
+	if e != nil {
+		return e
+	}
+	unlock, e := store.Lock(rp + ".flock")
+	if e != nil {
+		return e
+	}
+	defer unlock()
 	r, e := load()
 	if e != nil {
 		return e
