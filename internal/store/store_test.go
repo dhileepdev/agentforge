@@ -32,6 +32,27 @@ func TestLock(t *testing.T) {
 		t.Fatal(e)
 	}
 }
+
+func TestTryLock(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "lock")
+	unlock, acquired, err := TryLock(p)
+	if err != nil || !acquired {
+		t.Fatalf("first lock: acquired=%v err=%v", acquired, err)
+	}
+	if other, ok, err := TryLock(p); err != nil || ok {
+		if other != nil {
+			other()
+		}
+		t.Fatalf("second lock unexpectedly acquired: acquired=%v err=%v", ok, err)
+	}
+	unlock()
+	if other, ok, err := TryLock(p); err != nil || !ok {
+		t.Fatalf("lock was not released: acquired=%v err=%v", ok, err)
+	} else {
+		other()
+	}
+}
+
 func TestCrashRecovery(t *testing.T) {
 	if p := os.Getenv("AF_TEST_LOCK"); p != "" {
 		_, e := Lock(p)

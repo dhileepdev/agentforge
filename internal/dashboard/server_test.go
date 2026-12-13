@@ -1,6 +1,7 @@
 package dashboard
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -9,6 +10,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"agentforge/internal/store"
 )
 
 func TestGuards(t *testing.T) {
@@ -39,6 +42,9 @@ func TestGuards(t *testing.T) {
 		if w := req(c.method, c.path, c.body, c.origin, c.host, c.auth); w.Code != c.want {
 			t.Errorf("%s %s: %d want %d", c.method, c.path, w.Code, c.want)
 		}
+	}
+	if w := req("GET", "/api", "", "", h, true); w.Code != 200 || !strings.Contains(w.Body.String(), `"operations":[]`) {
+		t.Fatalf("snapshot missing operation journal: status=%d body=%s", w.Code, w.Body.String())
 	}
 }
 
@@ -88,7 +94,102 @@ func TestActionPassesReviewedRevisionAndCandidate(t *testing.T) {
 			t.Errorf("command args missing %q: %s", want, got)
 		}
 	}
+	deadline = time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		operations, loadErr := s.loadOperations()
+		if loadErr != nil {
+			t.Fatal(loadErr)
+		}
+		if len(operations) == 1 && operations[0].Status == "succeeded" {
+			if operations[0].RunID != strings.Repeat("a", 24) || operations[0].Action != "merge" {
+				t.Fatalf("wrong journal entry: %+v", operations[0])
+			}
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatal("operation completion was not durably journaled")
 }
+
+func TestStopOperationsCancelsAndJournalsActiveCommand(t *testing.T) {
+	dir := t.TempDir()
+	exe := filepath.Join(dir, "fake-agentforge")
+	if err := os.WriteFile(exe, []byte("#!/bin/sh\nsleep 30\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	s := New("127.0.0.1:8765", dir, exe)
+	s.operationContext, s.cancelOperations = ctx, cancel
+	s.issueLocked(httptest.NewRecorder())
+	form := url.Values{"csrf": {s.csrf}, "op": {"verify"}, "id": {strings.Repeat("a", 24)}, "confirm": {"yes"}}
+	r := httptest.NewRequest("POST", "http://"+s.host+"/action", strings.NewReader(form.Encode()))
+	r.RemoteAddr = "127.0.0.1:1234"
+	r.Header.Set("Origin", "http://"+s.host)
+	r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	r.AddCookie(&http.Cookie{Name: "af_session", Value: s.session})
+	w := httptest.NewRecorder()
+	s.ServeHTTP(w, r)
+	if w.Code != 202 {
+		t.Fatalf("action status %d: %s", w.Code, w.Body.String())
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	var operations []Operation
+	var err error
+	for time.Now().Before(deadline) {
+		operations, err = s.loadOperations()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(operations) == 1 && operations[0].Status == "running" {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if len(operations) != 1 || operations[0].Status != "running" {
+		t.Fatalf("operation did not enter running state: %+v", operations)
+	}
+	done := make(chan struct{})
+	go func() { s.stopOperations(); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("operation did not stop after cancellation")
+	}
+	operations, err = s.loadOperations()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(operations) != 1 || operations[0].Status != "failed" || operations[0].Finished == nil {
+		t.Fatalf("cancelled operation was not finalized: %+v", operations)
+	}
+}
+
+func TestActionRejectsConcurrentDashboardOperation(t *testing.T) {
+	dir := t.TempDir()
+	s := New("127.0.0.1:8765", dir, "/bin/false")
+	s.issueLocked(httptest.NewRecorder())
+	unlock, acquired, err := store.TryLock(filepath.Join(dir, "dashboard", "active.lock"))
+	if err != nil || !acquired {
+		t.Fatalf("active lock: acquired=%v err=%v", acquired, err)
+	}
+	defer unlock()
+	form := url.Values{"csrf": {s.csrf}, "op": {"verify"}, "id": {strings.Repeat("a", 24)}, "confirm": {"yes"}}
+	r := httptest.NewRequest("POST", "http://"+s.host+"/action", strings.NewReader(form.Encode()))
+	r.RemoteAddr = "127.0.0.1:1234"
+	r.Header.Set("Origin", "http://"+s.host)
+	r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	r.AddCookie(&http.Cookie{Name: "af_session", Value: s.session})
+	w := httptest.NewRecorder()
+	s.ServeHTTP(w, r)
+	if w.Code != 409 {
+		t.Fatalf("concurrent action status %d: %s", w.Code, w.Body.String())
+	}
+	operations, err := s.loadOperations()
+	if err != nil || len(operations) != 0 {
+		t.Fatalf("rejected action was journaled: operations=%+v err=%v", operations, err)
+	}
+}
+
 func TestBoundedRedaction(t *testing.T) {
 	p := filepath.Join(t.TempDir(), "log")
 	os.WriteFile(p, []byte("token=secret-value\n"+strings.Repeat("x", 200000)), 0600)

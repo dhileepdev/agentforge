@@ -18,6 +18,7 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"regexp"
 	"sort"
@@ -25,6 +26,8 @@ import (
 	"sync"
 	"syscall"
 	"time"
+
+	"agentforge/internal/store"
 )
 
 //go:embed index.html app.js style.css
@@ -57,9 +60,15 @@ type Server struct {
 	mu                                    sync.Mutex
 	busy                                  bool
 	result                                string
+	journalError                          string
 	revision                              uint64
 	slots                                 chan struct{}
 	streams                               chan struct{}
+	operationContext                      context.Context
+	cancelOperations                      context.CancelFunc
+	stopping                              bool
+	operationsWG                          sync.WaitGroup
+	journalMu                             sync.Mutex
 }
 
 func random() string {
@@ -70,7 +79,11 @@ func random() string {
 	return hex.EncodeToString(b)
 }
 func New(host, config, exe string) *Server {
-	return &Server{host: host, token: random(), config: config, executable: exe, bootstrapExpires: time.Now().Add(15 * time.Minute), slots: make(chan struct{}, 8), streams: make(chan struct{}, 2)}
+	s := &Server{host: host, token: random(), config: config, executable: exe, bootstrapExpires: time.Now().Add(15 * time.Minute), slots: make(chan struct{}, 8), streams: make(chan struct{}, 2), operationContext: context.Background()}
+	if err := s.recoverOperations(); err != nil {
+		s.journalError = err.Error()
+	}
+	return s
 }
 func (s *Server) URL() string {
 	s.sessionMu.Lock()
@@ -237,6 +250,15 @@ func git(ctx context.Context, p string, args ...string) string {
 	return string(b)
 }
 func (s *Server) snapshot(w http.ResponseWriter, r *http.Request) {
+	if err := s.recoverOperations(); err != nil {
+		http.Error(w, "operation journal unavailable", 500)
+		return
+	}
+	operations, e := s.loadOperations()
+	if e != nil {
+		http.Error(w, "operation journal unavailable", 500)
+		return
+	}
 	m, e := s.projects()
 	if e != nil {
 		http.Error(w, "registry unavailable", 500)
@@ -271,8 +293,20 @@ func (s *Server) snapshot(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	busy, result := s.busy, s.result
 	s.mu.Unlock()
+	for _, operation := range operations {
+		if operation.Status == "running" {
+			busy = true
+			break
+		}
+	}
+	if len(operations) > 100 {
+		operations = operations[:100]
+	}
+	if result == "" && len(operations) > 0 {
+		result = operations[0].Message
+	}
 	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(map[string]any{"projects": ps, "runs": rs, "capabilities": caps, "csrf": r.Context().Value(sessionKey{}).(sessionContext).csrf, "busy": busy, "result": result})
+	json.NewEncoder(w).Encode(map[string]any{"projects": ps, "runs": rs, "operations": operations, "capabilities": caps, "csrf": r.Context().Value(sessionKey{}).(sessionContext).csrf, "busy": busy, "result": result})
 }
 func redact(v string) string {
 	v = secrets.ReplaceAllString(v, "[REDACTED]")
@@ -428,24 +462,118 @@ func (s *Server) action(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "session required", 401)
 		return
 	}
+	if err := s.recoverOperations(); err != nil {
+		s.mu.Lock()
+		s.journalError = err.Error()
+		s.mu.Unlock()
+		http.Error(w, "operation journal unavailable", 503)
+		return
+	}
 	s.mu.Lock()
+	journalError := s.journalError
+	s.mu.Unlock()
+	if journalError != "" {
+		http.Error(w, "operation journal unavailable", 503)
+		return
+	}
+	var activeUnlock func()
+	if op != "cancel" {
+		var acquired bool
+		var err error
+		activeUnlock, acquired, err = store.TryLock(filepath.Join(s.config, "dashboard", "active.lock"))
+		if err != nil {
+			http.Error(w, "operation lock unavailable", 503)
+			return
+		}
+		if !acquired {
+			http.Error(w, "operation already running", 409)
+			return
+		}
+	}
+	s.mu.Lock()
+	if s.stopping {
+		s.mu.Unlock()
+		if activeUnlock != nil {
+			activeUnlock()
+		}
+		http.Error(w, "dashboard is stopping", 503)
+		return
+	}
+	if s.journalError != "" {
+		s.mu.Unlock()
+		if activeUnlock != nil {
+			activeUnlock()
+		}
+		http.Error(w, "operation journal unavailable", 503)
+		return
+	}
 	if s.busy && op != "cancel" {
 		s.mu.Unlock()
+		if activeUnlock != nil {
+			activeUnlock()
+		}
 		http.Error(w, "operation already running", 409)
 		return
 	}
 	if op != "cancel" {
 		s.busy = true
 	}
+	s.operationsWG.Add(1)
 	s.mu.Unlock()
+	record := Operation{Schema: 1, ID: random(), RunID: id, Action: op, Status: "running", Started: time.Now().UTC()}
+	opUnlock, acquired, err := store.TryLock(filepath.Join(s.operationRoot(), record.ID+".lock"))
+	if err != nil || !acquired {
+		if activeUnlock != nil {
+			activeUnlock()
+		}
+		s.mu.Lock()
+		if op != "cancel" {
+			s.busy = false
+		}
+		s.mu.Unlock()
+		s.operationsWG.Done()
+		http.Error(w, "operation journal lock unavailable", 503)
+		return
+	}
+	if err = s.saveOperation(record); err != nil {
+		opUnlock()
+		if activeUnlock != nil {
+			activeUnlock()
+		}
+		s.mu.Lock()
+		if op != "cancel" {
+			s.busy = false
+		}
+		s.mu.Unlock()
+		s.operationsWG.Done()
+		http.Error(w, "operation journal write failed", 503)
+		return
+	}
 	go func() {
-		out, e := s.command(context.Background(), args...)
+		defer s.operationsWG.Done()
+		out, e := s.command(s.operationContext, args...)
+		record.Status = "succeeded"
+		if e != nil {
+			record.Status = "failed"
+		}
+		if op == "plan" && idRE.MatchString(strings.TrimSpace(out)) {
+			record.RunID = strings.TrimSpace(out)
+		}
+		record.Message = operationMessage(out, e)
+		finished := time.Now().UTC()
+		record.Finished = &finished
+		journalErr := s.saveOperation(record)
+		opUnlock()
+		if activeUnlock != nil {
+			activeUnlock()
+		}
 		s.mu.Lock()
 		defer s.mu.Unlock()
-		if e != nil {
-			out += "\n" + e.Error()
+		s.result = record.Message
+		if journalErr != nil {
+			s.journalError = journalErr.Error()
+			s.result = "Operation finished but its journal result could not be saved. Restart and inspect run state before retrying."
 		}
-		s.result = out
 		if op != "cancel" {
 			s.busy = false
 		}
@@ -469,6 +597,13 @@ func (s *Server) events(w http.ResponseWriter, r *http.Request) {
 	t := time.NewTicker(3 * time.Second)
 	defer t.Stop()
 	for {
+		if s.operationContext != nil {
+			select {
+			case <-s.operationContext.Done():
+				return
+			default:
+			}
+		}
 		session := r.Context().Value(sessionKey{}).(sessionContext)
 		select {
 		case <-session.done:
@@ -491,6 +626,8 @@ func (s *Server) events(w http.ResponseWriter, r *http.Request) {
 		select {
 		case <-session.done:
 			return
+		case <-s.operationContext.Done():
+			return
 		case <-r.Context().Done():
 			return
 		case <-t.C:
@@ -503,6 +640,46 @@ func Serve(port string, config, exe string) error {
 		return e
 	}
 	s := New(l.Addr().String(), config, exe)
+	opCtx, cancel := context.WithCancel(context.Background())
+	s.mu.Lock()
+	s.operationContext = opCtx
+	s.cancelOperations = cancel
+	s.mu.Unlock()
 	fmt.Println("Open locally:", s.URL())
-	return (&http.Server{Handler: s, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 16384}).Serve(l)
+	httpServer := &http.Server{Handler: s, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 16384}
+	serveResult := make(chan error, 1)
+	go func() { serveResult <- httpServer.Serve(l) }()
+	signalContext, stopSignals := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stopSignals()
+	select {
+	case err := <-serveResult:
+		if err != http.ErrServerClosed {
+			httpServer.Close()
+		}
+		s.stopOperations()
+		if err == http.ErrServerClosed {
+			return nil
+		}
+		return err
+	case <-signalContext.Done():
+		s.stopOperations()
+		shutdownContext, shutdownCancel := context.WithTimeout(context.Background(), 5*time.Second)
+		err := httpServer.Shutdown(shutdownContext)
+		shutdownCancel()
+		if err != nil {
+			httpServer.Close()
+		}
+		return err
+	}
+}
+
+func (s *Server) stopOperations() {
+	s.mu.Lock()
+	s.stopping = true
+	cancel := s.cancelOperations
+	s.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+	s.operationsWG.Wait()
 }

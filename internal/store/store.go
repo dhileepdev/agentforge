@@ -34,6 +34,26 @@ func Lock(path string) (func(), error) {
 		time.Sleep(25 * time.Millisecond)
 	}
 }
+
+// TryLock acquires path without waiting. acquired is false when another process
+// currently owns the lock; callers should distinguish that from an I/O error.
+func TryLock(path string) (unlock func(), acquired bool, err error) {
+	if err = os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		return nil, false, err
+	}
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0600)
+	if err != nil {
+		return nil, false, err
+	}
+	if err = syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		f.Close()
+		if err == syscall.EWOULDBLOCK || err == syscall.EAGAIN {
+			return nil, false, nil
+		}
+		return nil, false, err
+	}
+	return func() { syscall.Flock(int(f.Fd()), syscall.LOCK_UN); f.Close() }, true, nil
+}
 func Write(path string, b []byte) error {
 	f, e := os.CreateTemp(filepath.Dir(path), ".af-write-*")
 	if e != nil {
@@ -50,5 +70,13 @@ func Write(path string, b []byte) error {
 	if ce != nil {
 		return ce
 	}
-	return os.Rename(f.Name(), path)
+	if e = os.Rename(f.Name(), path); e != nil {
+		return e
+	}
+	d, e := os.Open(filepath.Dir(path))
+	if e != nil {
+		return e
+	}
+	defer d.Close()
+	return d.Sync()
 }
