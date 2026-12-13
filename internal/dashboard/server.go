@@ -30,6 +30,8 @@ import (
 //go:embed index.html app.js style.css
 var assets embed.FS
 var idRE = regexp.MustCompile(`^[a-f0-9]{24}$`)
+var revisionRE = regexp.MustCompile(`^[a-f0-9]{64}$`)
+var candidateRE = regexp.MustCompile(`^(?:[a-f0-9]{40}|[a-f0-9]{64})$`)
 var secrets = regexp.MustCompile(`(?i)(bearer\s+\S+|(?:api[_-]?key|token|password|secret|authorization)\s*[:=]\s*[^\s]+)`)
 
 type Project struct {
@@ -43,6 +45,7 @@ type ProjectView struct {
 type RunView struct {
 	orchestrator.Run
 	Integrity string
+	Revision  string
 }
 type Server struct {
 	host, token, csrf, config, executable string
@@ -257,7 +260,7 @@ func (s *Server) snapshot(w http.ResponseWriter, r *http.Request) {
 		}
 		v, e := orchestrator.Show(s.root(), d.Name())
 		if e == nil {
-			rs = append(rs, RunView{v, orchestrator.EvidenceStatus(s.root(), v.ID)})
+			rs = append(rs, RunView{Run: v, Integrity: orchestrator.EvidenceStatus(s.root(), v.ID), Revision: orchestrator.RevisionFingerprint(v)})
 		}
 	}
 	caps := map[string]bool{}
@@ -399,7 +402,21 @@ func (s *Server) action(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "explicit confirmation required", 400)
 			return
 		}
-		args = []string{"run", op, "--id", id}
+		if op == "approve" || op == "start" || op == "merge" {
+			if !revisionRE.MatchString(f.Get("revision")) {
+				http.Error(w, "current run revision required; refresh and review again", 400)
+				return
+			}
+			args = append(args, "--revision", f.Get("revision"))
+		}
+		if op == "merge" {
+			if !candidateRE.MatchString(f.Get("candidate")) {
+				http.Error(w, "verified candidate commit required", 400)
+				return
+			}
+			args = append(args, "--candidate", f.Get("candidate"))
+		}
+		args = append([]string{"run", op, "--id", id}, args...)
 		if op == "approve" || op == "merge" || op == "cleanup" || op == "abandon" {
 			args = append(args, "--yes")
 		}

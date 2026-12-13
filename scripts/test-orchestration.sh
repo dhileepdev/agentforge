@@ -10,10 +10,16 @@ git -C "$p" config user.name Test; git -C "$p" config user.email test@example.in
 "$af" task add --project demo --id A --title Test --check 'test -f feature'
 git -C "$p" add .; git -C "$p" commit -qm baseline
 id=$("$af" run plan --project demo --task A --prompt 'create feature')
+planned=$("$af" run show --id "$id")
+revision=$(printf '%s\n' "$planned" | sed -n 's/^[[:space:]]*"Revision": "\([a-f0-9]*\)".*/\1/p')
+test "${#revision}" = 64
 if "$af" run start --id "$id"; then exit 1; fi
 if "$af" run approve --id "$id"; then exit 1; fi
-"$af" run approve --id "$id" --yes
-"$af" run start --id "$id"
+if "$af" run approve --id "$id" --yes --revision "$(printf '0%.0s' {1..64})"; then exit 1; fi
+"$af" run approve --id "$id" --yes --revision "$revision"
+approved=$("$af" run show --id "$id")
+revision=$(printf '%s\n' "$approved" | sed -n 's/^[[:space:]]*"Revision": "\([a-f0-9]*\)".*/\1/p')
+"$af" run start --id "$id" --revision "$revision"
 w="$tmp/config/runs/$id/worktree"
 touch "$w/feature"; git -C "$w" add feature; git -C "$w" commit -qm feature
 "$af" run submit --id "$id"
@@ -21,7 +27,10 @@ if "$af" run merge --id "$id" --yes; then exit 1; fi
 "$af" run verify --id "$id"
 "$af" run review --id "$id"
 if "$af" run merge --id "$id"; then exit 1; fi
-"$af" run merge --id "$id" --yes
+verified=$("$af" run show --id "$id")
+revision=$(printf '%s\n' "$verified" | sed -n 's/^[[:space:]]*"Revision": "\([a-f0-9]*\)".*/\1/p')
+candidate=$(printf '%s\n' "$verified" | sed -n 's/^[[:space:]]*"Candidate": "\([a-f0-9]*\)",$/\1/p')
+"$af" run merge --id "$id" --yes --revision "$revision" --candidate "$candidate"
 test -f "$p/feature"
 "$af" run list | grep merged
 "$af" task verify --project demo --id A

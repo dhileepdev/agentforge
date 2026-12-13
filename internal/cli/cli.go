@@ -446,6 +446,8 @@ func runAgent(a []string) error {
 	provider := f.String("provider", "manual", "provider")
 	role := f.String("role", "backend-engineer", "specialist")
 	prompt := f.String("prompt", "", "approved task instructions")
+	revision := f.String("revision", "", "run revision shown by run show")
+	candidate := f.String("candidate", "", "candidate commit shown by run show")
 	timeout := f.Int("timeout", 300, "seconds")
 	yes := f.Bool("yes", false, "explicit approval")
 	sandbox := f.String("sandbox-image", "", "digest-pinned Docker verification image")
@@ -512,7 +514,11 @@ func runAgent(a []string) error {
 		if e != nil {
 			return e
 		}
-		b, e := json.MarshalIndent(r, "", "  ")
+		view := struct {
+			orchestrator.Run
+			Revision string
+		}{Run: r, Revision: orchestrator.RevisionFingerprint(r)}
+		b, e := json.MarshalIndent(view, "", "  ")
 		fmt.Println(string(b))
 		return e
 	case "capabilities":
@@ -543,5 +549,5 @@ func runAgent(a []string) error {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	return orchestrator.Execute(ctx, root, *id, a[0])
+	return orchestrator.ExecuteAtRevision(ctx, root, *id, a[0], *revision, *candidate)
 }

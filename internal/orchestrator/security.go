@@ -15,8 +15,68 @@ import (
 )
 
 func digest(b []byte) string { h := sha256.Sum256(b); return hex.EncodeToString(h[:]) }
+
+// planRecord is a versioned, canonical representation of the immutable execution
+// plan. Keep the field list and order explicit: approvals must not depend on Go's
+// default struct encoding or a map's iteration order.
+type planRecord struct {
+	Version  int    `json:"version"`
+	ID       string `json:"id"`
+	Project  string `json:"project"`
+	Task     string `json:"task"`
+	Provider string `json:"provider"`
+	Role     string `json:"role"`
+	Prompt   string `json:"prompt"`
+	Check    string `json:"check"`
+	Base     string `json:"base"`
+	Branch   string `json:"branch"`
+	Worktree string `json:"worktree"`
+	Timeout  int    `json:"timeout"`
+	Sandbox  string `json:"sandbox"`
+}
+
 func policy(r Run) string {
-	b, _ := json.Marshal([]any{r.ID, r.Project, r.Task, r.Provider, r.Role, r.Prompt, r.Check, r.Base, r.Branch, r.Worktree, r.Timeout, r.Sandbox})
+	b, _ := json.Marshal(planRecord{
+		Version: 1, ID: r.ID, Project: r.Project, Task: r.Task,
+		Provider: r.Provider, Role: r.Role, Prompt: r.Prompt, Check: r.Check,
+		Base: r.Base, Branch: r.Branch, Worktree: r.Worktree,
+		Timeout: r.Timeout, Sandbox: r.Sandbox,
+	})
+	return digest(b)
+}
+
+// RevisionFingerprint identifies the current user-visible run record revision.
+// It deliberately excludes Updated, which changes on every persistence operation.
+func RevisionFingerprint(r Run) string {
+	canonical := struct {
+		Version          int    `json:"version"`
+		ID               string `json:"id"`
+		Project          string `json:"project"`
+		Task             string `json:"task"`
+		Provider         string `json:"provider"`
+		Role             string `json:"role"`
+		Prompt           string `json:"prompt"`
+		Check            string `json:"check"`
+		Base             string `json:"base"`
+		Branch           string `json:"branch"`
+		Worktree         string `json:"worktree"`
+		Status           string `json:"status"`
+		Candidate        string `json:"candidate"`
+		Verified         string `json:"verified"`
+		Error            string `json:"error"`
+		Sandbox          string `json:"sandbox"`
+		Policy           string `json:"policy"`
+		ApprovedRevision string `json:"approved_revision"`
+		Timeout          int    `json:"timeout"`
+	}{
+		Version: 1, ID: r.ID, Project: r.Project, Task: r.Task,
+		Provider: r.Provider, Role: r.Role, Prompt: r.Prompt, Check: r.Check,
+		Base: r.Base, Branch: r.Branch, Worktree: r.Worktree, Status: r.Status,
+		Candidate: r.Candidate, Verified: r.Verified, Error: r.Error,
+		Sandbox: r.Sandbox, Policy: r.Policy, ApprovedRevision: r.ApprovedRevision,
+		Timeout: r.Timeout,
+	}
+	b, _ := json.Marshal(canonical)
 	return digest(b)
 }
 func terminal(s string) bool { return s == "merged" || s == "failed" || s == "abandoned" }

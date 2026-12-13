@@ -35,9 +35,57 @@ func TestGuards(t *testing.T) {
 		method, path, body, origin, host string
 		auth                             bool
 		want                             int
-	}{{"GET", "/api", "", "", h, false, 401}, {"GET", "/api", "", "", "evil.test", true, 403}, {"POST", "/login", "token=" + token, "https://evil.test", h, false, 403}, {"POST", "/login", "token=" + token, o, h, false, 403}, {"POST", "/action", "op=merge", o, h, true, 403}, {"POST", "/action", "csrf=" + s.csrf + "&op=arbitrary&id=" + strings.Repeat("a", 24), o, h, true, 400}, {"GET", "/detail?kind=agent.log&id=../x", "", "", h, true, 400}, {"GET", "/api", "", "", h, true, 200}, {"POST", "/action", url.Values{"csrf": {s.csrf}, "op": {"merge"}, "id": {strings.Repeat("a", 24)}}.Encode(), o, h, true, 400}} {
+	}{{"GET", "/api", "", "", h, false, 401}, {"GET", "/api", "", "", "evil.test", true, 403}, {"POST", "/login", "token=" + token, "https://evil.test", h, false, 403}, {"POST", "/login", "token=" + token, o, h, false, 403}, {"POST", "/action", "op=merge", o, h, true, 403}, {"POST", "/action", "csrf=" + s.csrf + "&op=arbitrary&id=" + strings.Repeat("a", 24), o, h, true, 400}, {"GET", "/detail?kind=agent.log&id=../x", "", "", h, true, 400}, {"GET", "/api", "", "", h, true, 200}, {"POST", "/action", url.Values{"csrf": {s.csrf}, "op": {"merge"}, "id": {strings.Repeat("a", 24)}}.Encode(), o, h, true, 400}, {"POST", "/action", url.Values{"csrf": {s.csrf}, "op": {"approve"}, "id": {strings.Repeat("a", 24)}, "confirm": {"yes"}}.Encode(), o, h, true, 400}} {
 		if w := req(c.method, c.path, c.body, c.origin, c.host, c.auth); w.Code != c.want {
 			t.Errorf("%s %s: %d want %d", c.method, c.path, w.Code, c.want)
+		}
+	}
+}
+
+func TestActionPassesReviewedRevisionAndCandidate(t *testing.T) {
+	dir := t.TempDir()
+	argsPath := filepath.Join(dir, "args")
+	exe := filepath.Join(dir, "fake-agentforge")
+	script := "#!/bin/sh\nprintf '%s\\n' \"$@\" > '" + argsPath + "'\n"
+	if err := os.WriteFile(exe, []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	s := New("127.0.0.1:8765", dir, exe)
+	s.issueLocked(httptest.NewRecorder())
+	form := url.Values{
+		"csrf":      {s.csrf},
+		"op":        {"merge"},
+		"id":        {strings.Repeat("a", 24)},
+		"confirm":   {"yes"},
+		"revision":  {strings.Repeat("b", 64)},
+		"candidate": {strings.Repeat("c", 40)},
+	}
+	r := httptest.NewRequest("POST", "http://"+s.host+"/action", strings.NewReader(form.Encode()))
+	r.RemoteAddr = "127.0.0.1:1234"
+	r.Header.Set("Origin", "http://"+s.host)
+	r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	r.AddCookie(&http.Cookie{Name: "af_session", Value: s.session})
+	w := httptest.NewRecorder()
+	s.ServeHTTP(w, r)
+	if w.Code != 202 {
+		t.Fatalf("action status %d: %s", w.Code, w.Body.String())
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	var got []byte
+	var err error
+	for time.Now().Before(deadline) {
+		got, err = os.ReadFile(argsPath)
+		if err == nil {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if err != nil {
+		t.Fatalf("command args were not recorded: %v", err)
+	}
+	for _, want := range []string{"run", "merge", "--revision", strings.Repeat("b", 64), "--candidate", strings.Repeat("c", 40), "--yes"} {
+		if !strings.Contains(string(got), want) {
+			t.Errorf("command args missing %q: %s", want, got)
 		}
 	}
 }

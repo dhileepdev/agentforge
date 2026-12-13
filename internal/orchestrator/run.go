@@ -22,6 +22,7 @@ type Run struct {
 	ID, Project, Task, Provider, Role, Prompt, Check, Base, Branch, Worktree, Status, Candidate, Verified, Error string
 	Sandbox                                                                                                      string
 	Policy                                                                                                       string
+	ApprovedRevision                                                                                             string
 	Timeout                                                                                                      int
 	Updated                                                                                                      time.Time
 }
@@ -137,6 +138,12 @@ func Show(root, id string) (Run, error) {
 	return load(filepath.Join(root, id))
 }
 func Execute(ctx context.Context, root, id, op string) error {
+	return ExecuteAtRevision(ctx, root, id, op, "", "")
+}
+
+// ExecuteAtRevision applies an operation only to the run revision the caller reviewed.
+// expectedCandidate separately binds merge approval to the exact submitted commit.
+func ExecuteAtRevision(ctx context.Context, root, id, op, expectedRevision, expectedCandidate string) error {
 	if !idPattern.MatchString(id) {
 		return fmt.Errorf("invalid run ID")
 	}
@@ -166,6 +173,12 @@ func Execute(ctx context.Context, root, id, op string) error {
 	if r.ID != id || r.Worktree != filepath.Join(d, "worktree") {
 		return fmt.Errorf("invalid run record")
 	}
+	if expectedRevision != "" && expectedRevision != RevisionFingerprint(r) {
+		return fmt.Errorf("stale run revision; refresh and review again")
+	}
+	if expectedCandidate != "" && expectedCandidate != r.Candidate {
+		return fmt.Errorf("candidate commit changed; review again")
+	}
 	require := func(s string) error {
 		if r.Status != s {
 			return fmt.Errorf("expected %s, got %s", s, r.Status)
@@ -180,7 +193,7 @@ func Execute(ctx context.Context, root, id, op string) error {
 		}
 		return e
 	}
-	if r.Policy != "" && r.Policy != policy(r) {
+	if r.Policy != "" && r.Policy != policy(r) && !(op == "approve" && r.Status == "planned") {
 		return fmt.Errorf("approved policy changed")
 	}
 	switch op {
@@ -189,14 +202,18 @@ func Execute(ctx context.Context, root, id, op string) error {
 			return e
 		}
 		r.Policy = policy(r)
+		r.ApprovedRevision = r.Policy
 		r.Status = "approved"
 		return r.save(d)
 	case "start":
-		if r.Policy == "" {
-			return fmt.Errorf("legacy approval lacks policy fingerprint; abandon and replan")
-		}
 		if e = require("approved"); e != nil {
 			return e
+		}
+		if r.Policy == "" || r.ApprovedRevision == "" {
+			return fmt.Errorf("legacy approval lacks policy fingerprint; abandon and replan")
+		}
+		if r.ApprovedRevision != policy(r) {
+			return fmt.Errorf("execution approval is stale; replan and approve again")
 		}
 		if e = clean(r.Project); e != nil {
 			return e
@@ -304,6 +321,15 @@ func Execute(ctx context.Context, root, id, op string) error {
 		if r.Verified != r.Candidate {
 			return fmt.Errorf("verification mismatch")
 		}
+		if expectedCandidate != "" && expectedCandidate != r.Verified {
+			return fmt.Errorf("verified candidate changed; review again")
+		}
+		if _, e = git(r.Project, "cat-file", "-e", r.Candidate+"^{commit}"); e != nil {
+			return fmt.Errorf("candidate commit unavailable: %w", e)
+		}
+		if _, e = git(r.Project, "merge-base", "--is-ancestor", r.Base, r.Candidate); e != nil {
+			return fmt.Errorf("candidate is not based on approved base")
+		}
 		lock, e := store.Lock(filepath.Join(root, "merge.lock"))
 		if e != nil {
 			return e
@@ -326,6 +352,17 @@ func Execute(ctx context.Context, root, id, op string) error {
 		}
 		if _, e = git(r.Project, "merge", "--ff-only", r.Candidate); e != nil {
 			return fail(e)
+		}
+		head, e = git(r.Project, "rev-parse", "HEAD")
+		if e != nil || head != r.Candidate {
+			return fmt.Errorf("target changed during merge; run recover and inspect")
+		}
+		branch, e = git(r.Project, "symbolic-ref", "--short", "HEAD")
+		if e != nil || branch != r.Branch {
+			return fmt.Errorf("target branch changed during merge; run recover and inspect")
+		}
+		if e = clean(r.Project); e != nil {
+			return fmt.Errorf("target worktree changed during merge; run recover and inspect: %w", e)
 		}
 		r.Status = "merged"
 		return r.save(d)
