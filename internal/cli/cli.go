@@ -21,7 +21,7 @@ import (
 	"time"
 )
 
-const version = "0.4.0"
+const version = "0.4.1"
 
 type Project struct {
 	Path      string `json:"path"`
@@ -418,7 +418,7 @@ func Run(args []string) error {
 
 func runAgent(a []string) error {
 	if len(a) == 0 {
-		return errors.New("run plan|show|approve|start|submit|verify|review|merge|cancel|recover|list")
+		return errors.New("run plan|show|approve|start|submit|verify|review|merge|cancel|recover|list|capabilities|abandon|cleanup|prune")
 	}
 	f := flag.NewFlagSet("run", flag.ContinueOnError)
 	project := f.String("project", ".", "project")
@@ -429,6 +429,8 @@ func runAgent(a []string) error {
 	prompt := f.String("prompt", "", "approved task instructions")
 	timeout := f.Int("timeout", 300, "seconds")
 	yes := f.Bool("yes", false, "explicit approval")
+	sandbox := f.String("sandbox-image", "", "digest-pinned Docker verification image")
+	days := f.Int("days", 30, "log retention days")
 	if e := f.Parse(a[1:]); e != nil {
 		return e
 	}
@@ -467,7 +469,7 @@ func runAgent(a []string) error {
 		if e != nil {
 			return e
 		}
-		r, e := orchestrator.Plan(root, p, *task, *provider, *role, "Read project AGENTS.md. Task: "+t.Title+"\n"+*prompt+"\nSpecialist instructions:\n"+string(skill), t.Check, *timeout)
+		r, e := orchestrator.PlanSandbox(root, p, *task, *provider, *role, "Read project AGENTS.md. Task: "+t.Title+"\n"+*prompt+"\nSpecialist instructions:\n"+string(skill), t.Check, *timeout, *sandbox)
 		if e == nil {
 			fmt.Println(r.ID)
 		}
@@ -494,7 +496,15 @@ func runAgent(a []string) error {
 		b, e := json.MarshalIndent(r, "", "  ")
 		fmt.Println(string(b))
 		return e
-	case "approve", "merge":
+	case "capabilities":
+		orchestrator.Capabilities()
+		return nil
+	case "prune":
+		if !*yes {
+			return errors.New("explicit --yes required")
+		}
+		return orchestrator.Prune(root, *days)
+	case "approve", "merge", "cleanup", "abandon":
 		if !*yes {
 			return errors.New("explicit --yes required after human review")
 		}

@@ -43,3 +43,52 @@ func TestInvalidID(t *testing.T) {
 		t.Fatal("path accepted")
 	}
 }
+
+func TestEvidenceTamper(t *testing.T) {
+	d := t.TempDir()
+	r := Run{Candidate: "abc", Check: "test"}
+	p := filepath.Join(d, "verify.log")
+	os.WriteFile(p, []byte("pass"), 0600)
+	if e := seal(d, r); e != nil {
+		t.Fatal(e)
+	}
+	if e := evidence(d, r); e != nil {
+		t.Fatal(e)
+	}
+	os.WriteFile(p, []byte("changed"), 0600)
+	if evidence(d, r) == nil {
+		t.Fatal("tamper accepted")
+	}
+}
+func TestRedaction(t *testing.T) {
+	f, e := os.CreateTemp(t.TempDir(), "log")
+	if e != nil {
+		t.Fatal(e)
+	}
+	w := &redactor{out: f}
+	w.Write([]byte("token=abc"))
+	w.Write([]byte("def\n"))
+	f.Close()
+	b, _ := os.ReadFile(f.Name())
+	if string(b) != "[REDACTED]\n" {
+		t.Fatalf("unexpected %q", b)
+	}
+}
+func TestReservation(t *testing.T) {
+	d := t.TempDir()
+	id := "123456789012345678901234"
+	p := filepath.Join(d, id)
+	os.Mkdir(p, 0700)
+	r := Run{Project: "p", Task: "A", Status: "planned"}
+	if e := r.save(p); e != nil {
+		t.Fatal(e)
+	}
+	if reserve(d, "p", "A") == nil {
+		t.Fatal("duplicate accepted")
+	}
+	r.Status = "abandoned"
+	r.save(p)
+	if e := reserve(d, "p", "A"); e != nil {
+		t.Fatal(e)
+	}
+}

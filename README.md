@@ -102,3 +102,17 @@ Providers: manual, codex, claude, gemini. CLI flags are provisional and require 
 `run list`, `run show --id ID`, `run cancel --id ID` (active subprocess), `run recover --id ID` (interrupted state, marks failed and requires manual inspection). Runs and logs are under `$AGENTFORGE_CONFIG_DIR/runs` or `~/.config/agentforge/runs`. Worktrees are retained for review; remove manually with `git worktree remove PATH` only after preserving changes. Never delete active lock files. Cancellation uses Unix process groups, not a security sandbox; escaped descendants are not guaranteed to stop. Manual work has no enforced timeout. Logs may contain secrets; restrict access and delete according to local policy. Do not use unattended execution. Concurrent external Git writers, malicious repository hooks, ignored files, modified verification scripts, and direct edits to state are not prevented. No automatic scheduler or parallel task reservation is implemented.
 
 Run `go vet ./...`, `go test -race ./...`, and `bash scripts/test-orchestration.sh` plus existing regression scripts. CI matrix configured for Linux/macOS; native macOS and live provider checks remain pending.
+
+## v0.4.1: supervised execution hardening
+
+Stop older AgentForge processes before upgrading. Install with `bash scripts/install.sh`, update AGENTFORGE_HOME and check `agentforge version`. Existing registry and tasks remain readable. Legacy approved runs without policy fingerprints must be abandoned and replanned; legacy verified runs without evidence seals cannot merge through the new gate.
+
+- `agentforge run capabilities`: executable presence, not authentication or version compatibility.
+- `agentforge run abandon --id ID --yes`: release a non-running reservation without deleting work.
+- `agentforge run cleanup --id ID --yes`: remove a clean merged worktree, retaining its branch and record.
+- `agentforge run prune --days 30 --yes`: remove terminal-run output logs older than 30 days. Evidence verification then cannot be repeated from those logs.
+- `agentforge run plan --project demo --task A --prompt '...' --provider manual --sandbox-image IMAGE@sha256:DIGEST`: optional Docker verification only. Use a locally installed trusted digest-pinned image containing bash and the test tools. Network disabled, read-only source mount, unprivileged UID, bounded resources. Tests needing writable source or network will fail. Agent execution itself remains on host. Docker daemon and image behavior are not a security guarantee.
+
+Reservations use persisted run records and a global planning lock; all nonterminal records reserve the canonical project path/task pair. Existing duplicates are not automatically resolved. Approval fingerprints and verification log seals detect accidental edits, not a malicious local user who can rewrite both data and hashes. Candidate-controlled tests can still be weakened: review test diffs and use external trusted checks where appropriate. Logs are best-effort redacted, capped at roughly 4 MiB and oversized lines omitted; do not put secrets in prompts or commands. Older logs and task-engine logs are not retroactively redacted. Run output is written to disk rather than streamed. Recovery recognizes a completed fast-forward merge when the target matches the sealed candidate; other interruptions fail conservatively. No unattended scheduler is enabled.
+
+Run `go vet ./...`, `go test -race ./...` and `bash scripts/test-security.sh` in addition to previous suites. Docker and vendor CLI live tests require local setup.

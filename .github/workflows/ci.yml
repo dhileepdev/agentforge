@@ -17,3 +17,4 @@ jobs:
       - run: bash scripts/test-cli.sh
       - run: bash scripts/test-hardening.sh
       - run: bash scripts/test-orchestration.sh
+      - run: bash scripts/test-security.sh

@@ -9,7 +9,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"io"
+
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -20,6 +20,8 @@ import (
 
 type Run struct {
 	ID, Project, Task, Provider, Role, Prompt, Check, Base, Branch, Worktree, Status, Candidate, Verified, Error string
+	Sandbox                                                                                                      string
+	Policy                                                                                                       string
 	Timeout                                                                                                      int
 	Updated                                                                                                      time.Time
 }
@@ -73,7 +75,30 @@ func adapter(provider, prompt string) (string, []string, error) {
 	return "", nil, fmt.Errorf("unknown provider")
 }
 func Plan(root, p, task, provider, role, prompt, check string, timeout int) (Run, error) {
+	return PlanSandbox(root, p, task, provider, role, prompt, check, timeout, "")
+}
+func PlanSandbox(root, p, task, provider, role, prompt, check string, timeout int, sandbox string) (Run, error) {
 	var r Run
+	if sandbox != "" && (provider != "manual" || !regexp.MustCompile(`^[a-zA-Z0-9./:_-]+@sha256:[a-f0-9]{64}$`).MatchString(sandbox)) {
+		return r, fmt.Errorf("sandbox requires manual provider and digest-pinned verification image")
+	}
+	var e error
+	p, e = filepath.EvalSymlinks(p)
+	if e != nil {
+		return r, e
+	}
+	p, e = filepath.Abs(p)
+	if e != nil {
+		return r, e
+	}
+	unlock, e := store.Lock(filepath.Join(root, "reservations.lock"))
+	if e != nil {
+		return r, e
+	}
+	defer unlock()
+	if e = reserve(root, p, task); e != nil {
+		return r, e
+	}
 	if task == "" || prompt == "" || check == "" || timeout < 1 || timeout > 3600 {
 		return r, fmt.Errorf("task, prompt, check and timeout 1..3600 required")
 	}
@@ -101,6 +126,8 @@ func Plan(root, p, task, provider, role, prompt, check string, timeout int) (Run
 		return r, e
 	}
 	r = Run{ID: id, Project: p, Task: task, Provider: provider, Role: role, Prompt: prompt, Check: check, Base: base, Branch: branch, Worktree: filepath.Join(d, "worktree"), Status: "planned", Timeout: timeout}
+	r.Sandbox = sandbox
+	r.Policy = policy(r)
 	return r, r.save(d)
 }
 func Show(root, id string) (Run, error) {
@@ -153,14 +180,21 @@ func Execute(ctx context.Context, root, id, op string) error {
 		}
 		return e
 	}
+	if r.Policy != "" && r.Policy != policy(r) {
+		return fmt.Errorf("approved policy changed")
+	}
 	switch op {
 	case "approve":
 		if e = require("planned"); e != nil {
 			return e
 		}
+		r.Policy = policy(r)
 		r.Status = "approved"
 		return r.save(d)
 	case "start":
+		if r.Policy == "" {
+			return fmt.Errorf("legacy approval lacks policy fingerprint; abandon and replan")
+		}
 		if e = require("approved"); e != nil {
 			return e
 		}
@@ -229,7 +263,15 @@ func Execute(ctx context.Context, root, id, op string) error {
 		if e = r.save(d); e != nil {
 			return e
 		}
-		if e = runCommand(ctx, d, r.Worktree, "verify.log", r.Timeout, "bash", "-c", r.Check); e != nil {
+		name, args := "bash", []string{"-c", r.Check}
+		if r.Sandbox != "" {
+			name = "docker"
+			args = []string{"run", "--rm", "--name", "af-" + id, "--pull=never", "--network=none", "--read-only", "--cap-drop=ALL", "--security-opt=no-new-privileges", "--pids-limit=128", "--memory=1g", "--cpus=2", "--user=65534:65534", "--tmpfs", "/tmp:rw,nosuid,nodev,size=128m", "--mount", "type=bind,src=" + r.Worktree + ",dst=/workspace,readonly", "-w", "/workspace", r.Sandbox, "bash", "-c", r.Check}
+		}
+		if r.Sandbox != "" {
+			defer exec.Command("docker", "rm", "-f", "af-"+id).Run()
+		}
+		if e = runCommand(ctx, d, r.Worktree, "verify.log", r.Timeout, name, args...); e != nil {
 			return fail(e)
 		}
 		head, e = git(r.Worktree, "rev-parse", "HEAD")
@@ -237,6 +279,9 @@ func Execute(ctx context.Context, root, id, op string) error {
 			return fail(fmt.Errorf("candidate changed during verification"))
 		}
 		if e = clean(r.Worktree); e != nil {
+			return fail(e)
+		}
+		if e = seal(d, r); e != nil {
 			return fail(e)
 		}
 		r.Verified = head
@@ -251,6 +296,9 @@ func Execute(ctx context.Context, root, id, op string) error {
 		return e
 	case "merge":
 		if e = require("verified"); e != nil {
+			return e
+		}
+		if e = evidence(d, r); e != nil {
 			return e
 		}
 		if r.Verified != r.Candidate {
@@ -285,7 +333,42 @@ func Execute(ctx context.Context, root, id, op string) error {
 		if r.Status != "running" && r.Status != "verifying" && r.Status != "preparing" && r.Status != "merging" {
 			return fmt.Errorf("not interrupted")
 		}
+		if r.Status == "merging" {
+			head, x := git(r.Project, "rev-parse", "HEAD")
+			branch, y := git(r.Project, "symbolic-ref", "--short", "HEAD")
+			if x == nil && y == nil && branch == r.Branch && head == r.Candidate && clean(r.Project) == nil && evidence(d, r) == nil {
+				r.Status = "merged"
+				return r.save(d)
+			}
+		}
+		if r.Sandbox != "" {
+			if e := exec.Command("docker", "rm", "-f", "af-"+id).Run(); e != nil {
+				return fmt.Errorf("inspect sandbox before recovery: %w", e)
+			}
+		}
 		return fail(fmt.Errorf("interrupted; inspect worktree and target manually; no automatic retry"))
+	case "abandon":
+		if terminal(r.Status) || r.Status == "merging" || r.Status == "running" || r.Status == "verifying" || r.Status == "preparing" {
+			return fmt.Errorf("cannot abandon in %s", r.Status)
+		}
+		r.Status = "abandoned"
+		return r.save(d)
+	case "cleanup":
+		if r.Status != "merged" {
+			return fmt.Errorf("cleanup only for merged runs")
+		}
+		if _, e = os.Stat(r.Worktree); os.IsNotExist(e) {
+			return nil
+		}
+		if e = clean(r.Worktree); e != nil {
+			return e
+		}
+		head, e := git(r.Worktree, "rev-parse", "HEAD")
+		if e != nil || head != r.Candidate {
+			return fmt.Errorf("worktree changed")
+		}
+		_, e = git(r.Project, "worktree", "remove", r.Worktree)
+		return e
 	}
 	return fmt.Errorf("unknown run operation")
 }
@@ -299,8 +382,9 @@ func runCommand(parent context.Context, d, p, logname string, seconds int, name 
 	defer f.Close()
 	c := process.Command(ctx, name, args...)
 	c.Dir = p
-	c.Stdout = io.MultiWriter(os.Stdout, f)
-	c.Stderr = io.MultiWriter(os.Stderr, f)
+	w := &redactor{out: f}
+	c.Stdout = w
+	c.Stderr = w
 	done := make(chan struct{})
 	defer close(done)
 	go func() {
@@ -321,6 +405,9 @@ func runCommand(parent context.Context, d, p, logname string, seconds int, name 
 		}
 	}()
 	e = c.Run()
+	if se := w.flush(); se != nil {
+		return se
+	}
 	if se := f.Sync(); se != nil {
 		return se
 	}
