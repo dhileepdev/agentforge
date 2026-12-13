@@ -5,6 +5,7 @@ tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
 export AGENTFORGE_HOME="$root" AGENTFORGE_CONFIG_DIR="$tmp/config"
 cd "$root"; go build -o "$tmp/af" ./cmd/agentforge
 af="$tmp/af"
+[[ $("$af" version) == '0.5.1' ]]
 "$af" doctor
 "$af" init --blueprint ai-agent "$tmp/project with spaces" >/dev/null
 "$af" list | grep 'project with spaces'
