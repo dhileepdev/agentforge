@@ -23,6 +23,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 )
 
@@ -51,6 +52,7 @@ type Server struct {
 	result                                string
 	revision                              uint64
 	slots                                 chan struct{}
+	streams                               chan struct{}
 }
 
 func random() string {
@@ -61,7 +63,7 @@ func random() string {
 	return hex.EncodeToString(b)
 }
 func New(host, config, exe string) *Server {
-	return &Server{host: host, token: random(), csrf: random(), config: config, executable: exe, expires: time.Now().Add(8 * time.Hour), slots: make(chan struct{}, 8)}
+	return &Server{host: host, token: random(), csrf: random(), config: config, executable: exe, expires: time.Now().Add(8 * time.Hour), slots: make(chan struct{}, 8), streams: make(chan struct{}, 2)}
 }
 func (s *Server) URL() string { return "http://" + s.host + "/#" + s.token }
 func equal(a, b string) bool  { return subtle.ConstantTimeCompare([]byte(a), []byte(b)) == 1 }
@@ -232,11 +234,15 @@ func boundedFile(p string) (string, error) {
 	if !st.Mode().IsRegular() {
 		return "", fmt.Errorf("not regular")
 	}
-	f, e := os.Open(p)
+	f, e := os.OpenFile(p, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
 	if e != nil {
 		return "", e
 	}
 	defer f.Close()
+	st, e = f.Stat()
+	if e != nil || !st.Mode().IsRegular() {
+		return "", fmt.Errorf("not regular")
+	}
 	b, e := io.ReadAll(io.LimitReader(f, 128<<10))
 	return redact(string(b)), e
 }
@@ -369,13 +375,13 @@ func (s *Server) action(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(202)
 }
 func (s *Server) events(w http.ResponseWriter, r *http.Request) {
-	f, ok := w.(http.Flusher)
+	_, ok := w.(http.Flusher)
 	if !ok {
 		return
 	}
 	select {
-	case s.slots <- struct{}{}:
-		defer func() { <-s.slots }()
+	case s.streams <- struct{}{}:
+		defer func() { <-s.streams }()
 	default:
 		http.Error(w, "busy", 429)
 		return
@@ -387,8 +393,16 @@ func (s *Server) events(w http.ResponseWriter, r *http.Request) {
 		if time.Now().After(s.expires) {
 			return
 		}
-		fmt.Fprint(w, "event: refresh\ndata: {}\n\n")
-		f.Flush()
+		controller := http.NewResponseController(w)
+		if err := controller.SetWriteDeadline(time.Now().Add(5 * time.Second)); err != nil {
+			return
+		}
+		if _, err := fmt.Fprint(w, "event: refresh\ndata: {}\n\n"); err != nil {
+			return
+		}
+		if err := controller.Flush(); err != nil {
+			return
+		}
 		select {
 		case <-r.Context().Done():
 			return

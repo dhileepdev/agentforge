@@ -49,3 +49,23 @@ func TestBoundedRedaction(t *testing.T) {
 		t.Fatal("symlink accepted")
 	}
 }
+
+func TestStreamLimitIndependentOfRequests(t *testing.T) {
+	s := New("127.0.0.1:8765", t.TempDir(), "/bin/false")
+	for i := 0; i < cap(s.streams); i++ {
+		s.streams <- struct{}{}
+	}
+	for _, tc := range []struct {
+		path string
+		want int
+	}{{"/events", 429}, {"/api", 200}} {
+		r := httptest.NewRequest("GET", "http://"+s.host+tc.path, nil)
+		r.RemoteAddr = "127.0.0.1:1234"
+		r.AddCookie(&http.Cookie{Name: "af_session", Value: s.token})
+		w := httptest.NewRecorder()
+		s.ServeHTTP(w, r)
+		if w.Code != tc.want {
+			t.Errorf("%s: %d want %d", tc.path, w.Code, tc.want)
+		}
+	}
+}
