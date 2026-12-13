@@ -13,7 +13,10 @@ url=$(sed -n 's/^Open locally: //p' "$tmp/server"); base=${url%/#*}; token=${url
 [[ $(curl -s -o /dev/null -w '%{http_code}' "$base/api") == 401 ]]
 curl -fsS -c "$tmp/cookies" -H "Origin: $base" --data "token=$token" "$base/login"
 curl -fsS -b "$tmp/cookies" "$base/api" | grep 'D-1'
-curl -fsS "$base/" | grep 'Engineering Control Center'
+html=$(curl -fsS "$base/"); css=$(curl -fsS "$base/style.css"); app=$(curl -fsS "$base/app.js")
+[[ "$html" == *'Engineering Control Center'* && "$html" == *'id="project-filter"'* && "$html" == *'id="run-filter"'* && "$html" == *'id="status-filter"'* && "$html" == *'id="run-pages"'* && "$html" == *'aria-live="polite"'* ]]
+[[ "$css" == *'data-theme=dark'* && "$css" == *'max-width:700px'* ]]
+[[ "$app" == *'function renderRuns'* && "$app" == *'pageSize=10'* && "$app" == *'agentforge-theme'* ]]
 echo 'Dashboard HTTP integration passed'
 csrf=$(curl -fsS -b "$tmp/cookies" "$base/api" | sed -n 's/.*"csrf":"\([a-f0-9]*\)".*/\1/p')
 [[ ${#csrf} == 64 ]]
