@@ -325,3 +325,36 @@ func Eligible(p, id string) (Task, error) {
 	}
 	return *t, nil
 }
+
+// Board returns a read-only snapshot with effective dependency eligibility.
+type BoardTask struct {
+	Task
+	Effective string
+}
+
+func Board(p string) ([]BoardTask, error) {
+	s, e := load(filepath.Join(p, ".project", "tasks.json"))
+	if e != nil {
+		return nil, e
+	}
+	fp, e := fingerprint(p)
+	if e != nil {
+		return nil, e
+	}
+	out := []BoardTask{}
+	for id, t := range s.Tasks {
+		state := "ready"
+		if verified(s, id, fp) {
+			state = "verified"
+		} else if !ready(s, t, fp) {
+			state = "blocked"
+		} else if t.Status == "verified" {
+			state = "stale"
+		} else if t.Status == "active" {
+			state = "active"
+		}
+		out = append(out, BoardTask{*t, state})
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
+	return out, nil
+}

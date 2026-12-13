@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"agentforge/internal/dashboard"
 	"agentforge/internal/engine"
 	"agentforge/internal/orchestrator"
 	"agentforge/internal/skills"
@@ -21,7 +22,7 @@ import (
 	"time"
 )
 
-const version = "0.4.1"
+const version = "0.5.0"
 
 type Project struct {
 	Path      string `json:"path"`
@@ -245,6 +246,24 @@ func Run(args []string) error {
 	cmd := args[0]
 	a := args[1:]
 	switch cmd {
+	case "dashboard":
+		f := flag.NewFlagSet("dashboard", flag.ContinueOnError)
+		port := f.String("port", "8765", "loopback port")
+		if e := f.Parse(a); e != nil {
+			return e
+		}
+		if f.NArg() != 0 {
+			return errors.New("unexpected arguments")
+		}
+		rp, e := registryPath()
+		if e != nil {
+			return e
+		}
+		exe, e := os.Executable()
+		if e != nil {
+			return e
+		}
+		return dashboard.Serve(*port, filepath.Dir(rp), exe)
 	case "run":
 		return runAgent(a)
 	case "task", "context", "skills":

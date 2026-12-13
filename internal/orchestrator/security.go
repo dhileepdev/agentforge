@@ -152,3 +152,18 @@ func Prune(root string, days int) error {
 	}
 	return nil
 }
+
+// EvidenceStatus checks the existing local seal without changing run state.
+func EvidenceStatus(root, id string) string {
+	r, e := Show(root, id)
+	if e != nil {
+		return "unavailable"
+	}
+	if r.Verified == "" {
+		return "not verified"
+	}
+	if r.Policy != policy(r) || r.Verified != r.Candidate || evidence(filepath.Join(root, id), r) != nil {
+		return "missing or invalid"
+	}
+	return "local seal valid"
+}

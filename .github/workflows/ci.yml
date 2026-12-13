@@ -18,3 +18,4 @@ jobs:
       - run: bash scripts/test-hardening.sh
       - run: bash scripts/test-orchestration.sh
       - run: bash scripts/test-security.sh
+      - run: bash scripts/test-dashboard.sh
