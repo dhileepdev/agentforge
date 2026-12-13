@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestGuards(t *testing.T) {
@@ -18,7 +19,7 @@ func TestGuards(t *testing.T) {
 		r.Header.Set("Origin", origin)
 		r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 		if auth {
-			r.AddCookie(&http.Cookie{Name: "af_session", Value: s.token})
+			r.AddCookie(&http.Cookie{Name: "af_session", Value: s.session})
 		}
 		w := httptest.NewRecorder()
 		s.ServeHTTP(w, r)
@@ -26,11 +27,15 @@ func TestGuards(t *testing.T) {
 	}
 	h := s.host
 	o := "http://" + h
+	token := s.token
+	if w := req("POST", "/login", "token="+token, o, h, false); w.Code != 204 {
+		t.Fatal(w.Code)
+	}
 	for _, c := range []struct {
 		method, path, body, origin, host string
 		auth                             bool
 		want                             int
-	}{{"GET", "/api", "", "", h, false, 401}, {"GET", "/api", "", "", "evil.test", true, 403}, {"POST", "/login", "token=" + s.token, "https://evil.test", h, false, 403}, {"POST", "/login", "token=" + s.token, o, h, false, 204}, {"POST", "/action", "op=merge", o, h, true, 403}, {"POST", "/action", "csrf=" + s.csrf + "&op=arbitrary&id=" + strings.Repeat("a", 24), o, h, true, 400}, {"GET", "/detail?kind=agent.log&id=../x", "", "", h, true, 400}, {"GET", "/api", "", "", h, true, 200}, {"POST", "/action", url.Values{"csrf": {s.csrf}, "op": {"merge"}, "id": {strings.Repeat("a", 24)}}.Encode(), o, h, true, 400}} {
+	}{{"GET", "/api", "", "", h, false, 401}, {"GET", "/api", "", "", "evil.test", true, 403}, {"POST", "/login", "token=" + token, "https://evil.test", h, false, 403}, {"POST", "/login", "token=" + token, o, h, false, 403}, {"POST", "/action", "op=merge", o, h, true, 403}, {"POST", "/action", "csrf=" + s.csrf + "&op=arbitrary&id=" + strings.Repeat("a", 24), o, h, true, 400}, {"GET", "/detail?kind=agent.log&id=../x", "", "", h, true, 400}, {"GET", "/api", "", "", h, true, 200}, {"POST", "/action", url.Values{"csrf": {s.csrf}, "op": {"merge"}, "id": {strings.Repeat("a", 24)}}.Encode(), o, h, true, 400}} {
 		if w := req(c.method, c.path, c.body, c.origin, c.host, c.auth); w.Code != c.want {
 			t.Errorf("%s %s: %d want %d", c.method, c.path, w.Code, c.want)
 		}
@@ -52,6 +57,7 @@ func TestBoundedRedaction(t *testing.T) {
 
 func TestStreamLimitIndependentOfRequests(t *testing.T) {
 	s := New("127.0.0.1:8765", t.TempDir(), "/bin/false")
+	s.issueLocked(httptest.NewRecorder())
 	for i := 0; i < cap(s.streams); i++ {
 		s.streams <- struct{}{}
 	}
@@ -61,11 +67,89 @@ func TestStreamLimitIndependentOfRequests(t *testing.T) {
 	}{{"/events", 429}, {"/api", 200}} {
 		r := httptest.NewRequest("GET", "http://"+s.host+tc.path, nil)
 		r.RemoteAddr = "127.0.0.1:1234"
-		r.AddCookie(&http.Cookie{Name: "af_session", Value: s.token})
+		r.AddCookie(&http.Cookie{Name: "af_session", Value: s.session})
 		w := httptest.NewRecorder()
 		s.ServeHTTP(w, r)
 		if w.Code != tc.want {
 			t.Errorf("%s: %d want %d", tc.path, w.Code, tc.want)
 		}
+	}
+}
+
+func TestSessionLifecycle(t *testing.T) {
+	s := New("127.0.0.1:8765", t.TempDir(), "/bin/false")
+	req := func(method, path, body, cookie string) *httptest.ResponseRecorder {
+		r := httptest.NewRequest(method, "http://"+s.host+path, strings.NewReader(body))
+		r.RemoteAddr = "127.0.0.1:1234"
+		r.Header.Set("Origin", "http://"+s.host)
+		r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		if cookie != "" {
+			r.AddCookie(&http.Cookie{Name: "af_session", Value: cookie})
+		}
+		w := httptest.NewRecorder()
+		s.ServeHTTP(w, r)
+		return w
+	}
+	token := s.token
+	w := req("POST", "/login", "token="+token, "")
+	if w.Code != 204 {
+		t.Fatal(w.Code)
+	}
+	c := w.Result().Cookies()[0]
+	old := c.Value
+	csrf := s.csrf
+	done := s.sessionDone
+	if old == token || !c.HttpOnly || c.SameSite != http.SameSiteStrictMode {
+		t.Fatal("unsafe cookie")
+	}
+	if req("POST", "/login", "token="+token, "").Code != 403 {
+		t.Fatal("bootstrap replay")
+	}
+	if req("POST", "/rotate", "csrf=bad", old).Code != 403 {
+		t.Fatal("CSRF bypass")
+	}
+	w = req("POST", "/rotate", "csrf="+csrf, old)
+	if w.Code != 204 {
+		t.Fatal(w.Code)
+	}
+	next := w.Result().Cookies()[0].Value
+	select {
+	case <-done:
+	default:
+		t.Fatal("old stream not revoked")
+	}
+	if next == old || s.csrf == csrf || req("GET", "/api", "", old).Code != 401 {
+		t.Fatal("rotation failed")
+	}
+	if req("POST", "/logout", "csrf="+csrf, next).Code != 403 {
+		t.Fatal("old CSRF accepted")
+	}
+	w = req("POST", "/logout", "csrf="+s.csrf, next)
+	if w.Code != 204 || w.Result().Cookies()[0].MaxAge >= 0 || req("GET", "/api", "", next).Code != 401 {
+		t.Fatal("logout failed")
+	}
+}
+
+func TestExpiredCredentials(t *testing.T) {
+	s := New("127.0.0.1:8765", t.TempDir(), "/bin/false")
+	s.bootstrapExpires = time.Now().Add(-time.Second)
+	r := httptest.NewRequest("POST", "http://"+s.host+"/login", strings.NewReader("token="+s.token))
+	r.RemoteAddr = "127.0.0.1:1"
+	r.Header.Set("Origin", "http://"+s.host)
+	r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	w := httptest.NewRecorder()
+	s.ServeHTTP(w, r)
+	if w.Code != 403 {
+		t.Fatal(w.Code)
+	}
+	s.issueLocked(httptest.NewRecorder())
+	s.expires = time.Now().Add(-time.Second)
+	r = httptest.NewRequest("GET", "http://"+s.host+"/api", nil)
+	r.RemoteAddr = "127.0.0.1:1"
+	r.AddCookie(&http.Cookie{Name: "af_session", Value: s.session})
+	w = httptest.NewRecorder()
+	s.ServeHTTP(w, r)
+	if w.Code != 401 {
+		t.Fatal(w.Code)
 	}
 }

@@ -46,6 +46,10 @@ type RunView struct {
 }
 type Server struct {
 	host, token, csrf, config, executable string
+	session                               string
+	sessionDone                           chan struct{}
+	sessionMu                             sync.Mutex
+	bootstrapExpires                      time.Time
 	expires                               time.Time
 	mu                                    sync.Mutex
 	busy                                  bool
@@ -63,10 +67,14 @@ func random() string {
 	return hex.EncodeToString(b)
 }
 func New(host, config, exe string) *Server {
-	return &Server{host: host, token: random(), csrf: random(), config: config, executable: exe, expires: time.Now().Add(8 * time.Hour), slots: make(chan struct{}, 8), streams: make(chan struct{}, 2)}
+	return &Server{host: host, token: random(), config: config, executable: exe, bootstrapExpires: time.Now().Add(15 * time.Minute), slots: make(chan struct{}, 8), streams: make(chan struct{}, 2)}
 }
-func (s *Server) URL() string { return "http://" + s.host + "/#" + s.token }
-func equal(a, b string) bool  { return subtle.ConstantTimeCompare([]byte(a), []byte(b)) == 1 }
+func (s *Server) URL() string {
+	s.sessionMu.Lock()
+	defer s.sessionMu.Unlock()
+	return "http://" + s.host + "/#" + s.token
+}
+func equal(a, b string) bool { return subtle.ConstantTimeCompare([]byte(a), []byte(b)) == 1 }
 func (s *Server) projects() (map[string]Project, error) {
 	m := map[string]Project{}
 	b, e := os.ReadFile(filepath.Join(s.config, "projects.json"))
@@ -80,9 +88,35 @@ func (s *Server) projects() (map[string]Project, error) {
 	return m, e
 }
 func (s *Server) root() string { return filepath.Join(s.config, "runs") }
-func (s *Server) auth(r *http.Request) bool {
+
+type sessionContext struct {
+	id, csrf string
+	done     <-chan struct{}
+	expires  time.Time
+}
+type sessionKey struct{}
+
+func (s *Server) auth(r *http.Request) (sessionContext, bool) {
+	s.sessionMu.Lock()
+	defer s.sessionMu.Unlock()
 	c, e := r.Cookie("af_session")
-	return e == nil && time.Now().Before(s.expires) && equal(c.Value, s.token)
+	return sessionContext{s.session, s.csrf, s.sessionDone, s.expires}, e == nil && s.session != "" && time.Now().Before(s.expires) && equal(c.Value, s.session)
+}
+func (s *Server) revokeLocked() {
+	if s.sessionDone != nil {
+		close(s.sessionDone)
+	}
+	s.sessionDone = nil
+	s.session = ""
+	s.csrf = ""
+}
+func (s *Server) issueLocked(w http.ResponseWriter) {
+	s.revokeLocked()
+	s.session = random()
+	s.csrf = random()
+	s.sessionDone = make(chan struct{})
+	s.expires = time.Now().Add(8 * time.Hour)
+	http.SetCookie(w, &http.Cookie{Name: "af_session", Value: s.session, Path: "/", HttpOnly: true, SameSite: http.SameSiteStrictMode, MaxAge: 28800})
 }
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
@@ -111,11 +145,14 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if r.URL.Path == "/login" && r.Method == "POST" {
-		if !equal(r.PostForm.Get("token"), s.token) || time.Now().After(s.expires) {
+		s.sessionMu.Lock()
+		defer s.sessionMu.Unlock()
+		if s.token == "" || !equal(r.PostForm.Get("token"), s.token) || !time.Now().Before(s.bootstrapExpires) {
 			http.Error(w, "invalid session", 403)
 			return
 		}
-		http.SetCookie(w, &http.Cookie{Name: "af_session", Value: s.token, Path: "/", HttpOnly: true, SameSite: http.SameSiteStrictMode, MaxAge: 28800})
+		s.token = ""
+		s.issueLocked(w)
 		w.WriteHeader(204)
 		return
 	}
@@ -139,14 +176,32 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
-	if !s.auth(r) {
+	session, ok := s.auth(r)
+	if !ok {
 		http.Error(w, "session required", 401)
 		return
 	}
-	if r.Method == "POST" && !equal(r.PostForm.Get("csrf"), s.csrf) {
+	if r.Method == "POST" && !equal(r.PostForm.Get("csrf"), session.csrf) {
 		http.Error(w, "csrf", 403)
 		return
 	}
+	if r.Method == "POST" && (r.URL.Path == "/logout" || r.URL.Path == "/rotate") {
+		s.sessionMu.Lock()
+		defer s.sessionMu.Unlock()
+		if !equal(session.id, s.session) || !time.Now().Before(s.expires) {
+			http.Error(w, "session required", 401)
+			return
+		}
+		if r.URL.Path == "/rotate" {
+			s.issueLocked(w)
+		} else {
+			s.revokeLocked()
+			http.SetCookie(w, &http.Cookie{Name: "af_session", Path: "/", HttpOnly: true, SameSite: http.SameSiteStrictMode, MaxAge: -1})
+		}
+		w.WriteHeader(204)
+		return
+	}
+	r = r.WithContext(context.WithValue(r.Context(), sessionKey{}, session))
 	if r.URL.Path == "/events" && r.Method == "GET" {
 		s.events(w, r)
 		return
@@ -214,7 +269,7 @@ func (s *Server) snapshot(w http.ResponseWriter, r *http.Request) {
 	busy, result := s.busy, s.result
 	s.mu.Unlock()
 	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(map[string]any{"projects": ps, "runs": rs, "capabilities": caps, "csrf": s.csrf, "busy": busy, "result": result})
+	json.NewEncoder(w).Encode(map[string]any{"projects": ps, "runs": rs, "capabilities": caps, "csrf": r.Context().Value(sessionKey{}).(sessionContext).csrf, "busy": busy, "result": result})
 }
 func redact(v string) string {
 	v = secrets.ReplaceAllString(v, "[REDACTED]")
@@ -349,6 +404,13 @@ func (s *Server) action(w http.ResponseWriter, r *http.Request) {
 			args = append(args, "--yes")
 		}
 	}
+	s.sessionMu.Lock()
+	defer s.sessionMu.Unlock()
+	session := r.Context().Value(sessionKey{}).(sessionContext)
+	if !equal(session.id, s.session) || !time.Now().Before(s.expires) {
+		http.Error(w, "session required", 401)
+		return
+	}
 	s.mu.Lock()
 	if s.busy && op != "cancel" {
 		s.mu.Unlock()
@@ -390,7 +452,13 @@ func (s *Server) events(w http.ResponseWriter, r *http.Request) {
 	t := time.NewTicker(3 * time.Second)
 	defer t.Stop()
 	for {
-		if time.Now().After(s.expires) {
+		session := r.Context().Value(sessionKey{}).(sessionContext)
+		select {
+		case <-session.done:
+			return
+		default:
+		}
+		if !time.Now().Before(session.expires) {
 			return
 		}
 		controller := http.NewResponseController(w)
@@ -404,6 +472,8 @@ func (s *Server) events(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		select {
+		case <-session.done:
+			return
 		case <-r.Context().Done():
 			return
 		case <-t.C:

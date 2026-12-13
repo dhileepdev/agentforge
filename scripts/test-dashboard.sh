@@ -15,3 +15,12 @@ curl -fsS -c "$tmp/cookies" -H "Origin: $base" --data "token=$token" "$base/logi
 curl -fsS -b "$tmp/cookies" "$base/api" | grep 'D-1'
 curl -fsS "$base/" | grep 'Engineering Control Center'
 echo 'Dashboard HTTP integration passed'
+csrf=$(curl -fsS -b "$tmp/cookies" "$base/api" | sed -n 's/.*"csrf":"\([a-f0-9]*\)".*/\1/p')
+[[ ${#csrf} == 64 ]]
+[[ $(curl -s -o /dev/null -w '%{http_code}' -H "Origin: $base" --data "token=$token" "$base/login") == 403 ]]
+curl -fsS -b "$tmp/cookies" -c "$tmp/rotated" -H "Origin: $base" --data "csrf=$csrf" "$base/rotate"
+[[ $(curl -s -o /dev/null -w '%{http_code}' -b "$tmp/cookies" "$base/api") == 401 ]]
+csrf=$(curl -fsS -b "$tmp/rotated" "$base/api" | sed -n 's/.*"csrf":"\([a-f0-9]*\)".*/\1/p')
+curl -fsS -b "$tmp/rotated" -H "Origin: $base" --data "csrf=$csrf" "$base/logout"
+[[ $(curl -s -o /dev/null -w '%{http_code}' -b "$tmp/rotated" "$base/api") == 401 ]]
+echo 'Session lifecycle integration passed'

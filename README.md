@@ -127,3 +127,6 @@ Tests: `go test -race ./...`, `go vet ./...`, `bash scripts/test-dashboard.sh` a
 
 ## Engineering workspace (v0.5.1 development)
 See `.project/CONTEXT.md`, `STATE.md`, `TASKS.md`, `HANDOFF.md` and `SECURITY_REGISTER.md` for the approved local-first development plan. The current development snapshot retains v0.5.0 CLI version until the next release is validated.
+
+### Dashboard session lifecycle (development/v0.5.1)
+The printed login URL is single-use and expires after 15 minutes. The independent session cookie expires after eight hours. Rotate session replaces cookie and CSRF credentials; Log out revokes them and closes the session's SSE streams. Restart the dashboard for a fresh login after logout or expiry. Already accepted operations are not cancelled by logout; use explicit run cancellation. Do not share the login URL. Loopback HTTP is not a security boundary against malicious local processes.
