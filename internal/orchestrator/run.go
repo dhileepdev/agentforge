@@ -2,6 +2,7 @@
 package orchestrator
 
 import (
+	"agentforge/internal/guardrails"
 	"agentforge/internal/process"
 	providerplugin "agentforge/internal/provider"
 	"agentforge/internal/store"
@@ -29,6 +30,7 @@ type Run struct {
 	Updated                                                                                                      time.Time
 	ProviderSpec                                                                                                 providerplugin.Descriptor `json:"provider_spec"`
 	MeteredApproved                                                                                              bool                      `json:"metered_approved,omitempty"`
+	InstructionDigest                                                                                            string                    `json:"instruction_digest"`
 }
 
 var idPattern = regexp.MustCompile(`^[a-f0-9]{24}$`)
@@ -112,6 +114,10 @@ func PlanSandboxWithRegistry(root, p, task, providerID, role, prompt, check stri
 	if e := clean(p); e != nil {
 		return r, e
 	}
+	instructionDigest, e := guardrails.Fingerprint(p)
+	if e != nil {
+		return r, fmt.Errorf("project guardrails: %w", e)
+	}
 	base, e := git(p, "rev-parse", "HEAD")
 	if e != nil {
 		return r, e
@@ -129,7 +135,7 @@ func PlanSandboxWithRegistry(root, p, task, providerID, role, prompt, check stri
 	if e = os.MkdirAll(d, 0700); e != nil {
 		return r, e
 	}
-	r = Run{ID: id, Project: p, Task: task, Provider: providerID, Role: role, Prompt: prompt, Check: check, Base: base, Branch: branch, Worktree: filepath.Join(d, "worktree"), Status: "planned", Timeout: timeout, ProviderSpec: providerSpec}
+	r = Run{ID: id, Project: p, Task: task, Provider: providerID, Role: role, Prompt: prompt, Check: check, Base: base, Branch: branch, Worktree: filepath.Join(d, "worktree"), Status: "planned", Timeout: timeout, ProviderSpec: providerSpec, InstructionDigest: instructionDigest}
 	r.Sandbox = sandbox
 	r.Policy = policy(r)
 	return r, r.save(d)
@@ -203,6 +209,21 @@ func ExecuteAtRevisionWithRegistry(ctx context.Context, root, id, op, expectedRe
 	}
 	if expectedCandidate != "" && expectedCandidate != r.Candidate {
 		return fmt.Errorf("candidate commit changed; review again")
+	}
+	if op == "approve" {
+		current, fingerprintErr := guardrails.Fingerprint(r.Project)
+		if fingerprintErr != nil {
+			return fmt.Errorf("project guardrails: %w", fingerprintErr)
+		}
+		if r.InstructionDigest != "" && current != r.InstructionDigest {
+			return fmt.Errorf("project instructions changed after planning; refresh and replan")
+		}
+		r.InstructionDigest = current
+	}
+	if op == "start" || op == "merge" {
+		if err := verifyInstructionBinding(r.Project, r.InstructionDigest); err != nil {
+			return err
+		}
 	}
 	require := func(s string) error {
 		if r.Status != s {
@@ -303,6 +324,9 @@ func ExecuteAtRevisionWithRegistry(ctx context.Context, root, id, op, expectedRe
 		if e = clean(r.Worktree); e != nil {
 			return e
 		}
+		if e = verifyInstructionBinding(r.Worktree, r.InstructionDigest); e != nil {
+			return fmt.Errorf("candidate changed project instructions: %w", e)
+		}
 		r.Candidate, e = git(r.Worktree, "rev-parse", "HEAD")
 		if e != nil {
 			return e
@@ -322,6 +346,9 @@ func ExecuteAtRevisionWithRegistry(ctx context.Context, root, id, op, expectedRe
 		if e = clean(r.Worktree); e != nil {
 			return e
 		}
+		if e = verifyInstructionBinding(r.Worktree, r.InstructionDigest); e != nil {
+			return fmt.Errorf("candidate changed project instructions: %w", e)
+		}
 		head, e := git(r.Worktree, "rev-parse", "HEAD")
 		if e != nil || head != r.Candidate {
 			return fmt.Errorf("candidate changed")
@@ -340,6 +367,9 @@ func ExecuteAtRevisionWithRegistry(ctx context.Context, root, id, op, expectedRe
 		}
 		if e = runCommand(ctx, d, r.Worktree, "verify.log", r.Timeout, name, args...); e != nil {
 			return fail(e)
+		}
+		if e = verifyInstructionBinding(r.Worktree, r.InstructionDigest); e != nil {
+			return fail(fmt.Errorf("verification changed project instructions: %w", e))
 		}
 		head, e = git(r.Worktree, "rev-parse", "HEAD")
 		if e != nil || head != r.Candidate {
@@ -468,6 +498,20 @@ func runCommand(parent context.Context, d, p, logname string, seconds int, name 
 		c.Stdin = nil
 		return c.Run()
 	})
+}
+
+func verifyInstructionBinding(project, expected string) error {
+	if expected == "" {
+		return fmt.Errorf("run has no approved project instruction fingerprint; abandon and replan")
+	}
+	current, err := guardrails.Fingerprint(project)
+	if err != nil {
+		return fmt.Errorf("project guardrails: %w", err)
+	}
+	if current != expected {
+		return fmt.Errorf("project instructions changed after approval; refresh and replan")
+	}
+	return nil
 }
 
 func runSupervised(parent context.Context, d, logname string, seconds int, execute func(context.Context, io.Writer) error) error {

@@ -22,29 +22,31 @@ func digest(b []byte) string { h := sha256.Sum256(b); return hex.EncodeToString(
 // plan. Keep the field list and order explicit: approvals must not depend on Go's
 // default struct encoding or a map's iteration order.
 type planRecord struct {
-	Version         int                 `json:"version"`
-	ID              string              `json:"id"`
-	Project         string              `json:"project"`
-	Task            string              `json:"task"`
-	Provider        string              `json:"provider"`
-	Role            string              `json:"role"`
-	Prompt          string              `json:"prompt"`
-	Check           string              `json:"check"`
-	Base            string              `json:"base"`
-	Branch          string              `json:"branch"`
-	Worktree        string              `json:"worktree"`
-	Timeout         int                 `json:"timeout"`
-	Sandbox         string              `json:"sandbox"`
-	ProviderSpec    provider.Descriptor `json:"provider_spec"`
-	MeteredApproved bool                `json:"metered_approved"`
+	Version           int                 `json:"version"`
+	ID                string              `json:"id"`
+	Project           string              `json:"project"`
+	Task              string              `json:"task"`
+	Provider          string              `json:"provider"`
+	Role              string              `json:"role"`
+	Prompt            string              `json:"prompt"`
+	Check             string              `json:"check"`
+	Base              string              `json:"base"`
+	Branch            string              `json:"branch"`
+	Worktree          string              `json:"worktree"`
+	Timeout           int                 `json:"timeout"`
+	Sandbox           string              `json:"sandbox"`
+	ProviderSpec      provider.Descriptor `json:"provider_spec"`
+	MeteredApproved   bool                `json:"metered_approved"`
+	InstructionDigest string              `json:"instruction_digest"`
 }
 
 func policy(r Run) string {
 	b, _ := json.Marshal(planRecord{
-		Version: 2, ID: r.ID, Project: r.Project, Task: r.Task,
+		Version: 3, ID: r.ID, Project: r.Project, Task: r.Task,
 		Provider: r.Provider, Role: r.Role, Prompt: r.Prompt, Check: r.Check,
 		Base: r.Base, Branch: r.Branch, Worktree: r.Worktree,
 		Timeout: r.Timeout, Sandbox: r.Sandbox, ProviderSpec: r.ProviderSpec, MeteredApproved: r.MeteredApproved,
+		InstructionDigest: r.InstructionDigest,
 	})
 	return digest(b)
 }
@@ -53,34 +55,36 @@ func policy(r Run) string {
 // It deliberately excludes Updated, which changes on every persistence operation.
 func RevisionFingerprint(r Run) string {
 	canonical := struct {
-		Version          int                 `json:"version"`
-		ID               string              `json:"id"`
-		Project          string              `json:"project"`
-		Task             string              `json:"task"`
-		Provider         string              `json:"provider"`
-		Role             string              `json:"role"`
-		Prompt           string              `json:"prompt"`
-		Check            string              `json:"check"`
-		Base             string              `json:"base"`
-		Branch           string              `json:"branch"`
-		Worktree         string              `json:"worktree"`
-		Status           string              `json:"status"`
-		Candidate        string              `json:"candidate"`
-		Verified         string              `json:"verified"`
-		Error            string              `json:"error"`
-		Sandbox          string              `json:"sandbox"`
-		Policy           string              `json:"policy"`
-		ApprovedRevision string              `json:"approved_revision"`
-		Timeout          int                 `json:"timeout"`
-		ProviderSpec     provider.Descriptor `json:"provider_spec"`
-		MeteredApproved  bool                `json:"metered_approved"`
+		Version           int                 `json:"version"`
+		ID                string              `json:"id"`
+		Project           string              `json:"project"`
+		Task              string              `json:"task"`
+		Provider          string              `json:"provider"`
+		Role              string              `json:"role"`
+		Prompt            string              `json:"prompt"`
+		Check             string              `json:"check"`
+		Base              string              `json:"base"`
+		Branch            string              `json:"branch"`
+		Worktree          string              `json:"worktree"`
+		Status            string              `json:"status"`
+		Candidate         string              `json:"candidate"`
+		Verified          string              `json:"verified"`
+		Error             string              `json:"error"`
+		Sandbox           string              `json:"sandbox"`
+		Policy            string              `json:"policy"`
+		ApprovedRevision  string              `json:"approved_revision"`
+		Timeout           int                 `json:"timeout"`
+		ProviderSpec      provider.Descriptor `json:"provider_spec"`
+		MeteredApproved   bool                `json:"metered_approved"`
+		InstructionDigest string              `json:"instruction_digest"`
 	}{
-		Version: 2, ID: r.ID, Project: r.Project, Task: r.Task,
+		Version: 3, ID: r.ID, Project: r.Project, Task: r.Task,
 		Provider: r.Provider, Role: r.Role, Prompt: r.Prompt, Check: r.Check,
 		Base: r.Base, Branch: r.Branch, Worktree: r.Worktree, Status: r.Status,
 		Candidate: r.Candidate, Verified: r.Verified, Error: r.Error,
 		Sandbox: r.Sandbox, Policy: r.Policy, ApprovedRevision: r.ApprovedRevision,
 		Timeout: r.Timeout, ProviderSpec: r.ProviderSpec, MeteredApproved: r.MeteredApproved,
+		InstructionDigest: r.InstructionDigest,
 	}
 	b, _ := json.Marshal(canonical)
 	return digest(b)

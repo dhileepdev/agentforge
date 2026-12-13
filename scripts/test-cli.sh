@@ -11,6 +11,14 @@ af="$tmp/af"
 "$af" list | grep 'project with spaces'
 "$af" status 'project with spaces' >/dev/null
 "$af" validate 'project with spaces'
+printf '\nweakened\n' >> "$tmp/project with spaces/.agentforge/PROJECT_GUARDRAILS.md"
+if "$af" validate 'project with spaces'; then echo 'modified policy passed CLI validation' >&2; exit 1; fi
+"$af" init --blueprint ai-agent "$tmp/project with spaces" >/dev/null
+sed 's/Run `agentforge validate`/Run `agentforge skip`/' "$tmp/project with spaces/AGENTS.md" > "$tmp/AGENTS.modified"
+mv "$tmp/AGENTS.modified" "$tmp/project with spaces/AGENTS.md"
+if "$af" validate 'project with spaces'; then echo 'modified managed instructions passed CLI validation' >&2; exit 1; fi
+"$af" init --blueprint ai-agent "$tmp/project with spaces" >/dev/null
+"$af" validate 'project with spaces'
 "$af" resume 'project with spaces' | grep 'Reconcile'
 "$af" checkpoint --note 'Tests not run' 'project with spaces'
 "$af" sync 'project with spaces' >/dev/null

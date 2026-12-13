@@ -1,6 +1,7 @@
 package orchestrator
 
 import (
+	"agentforge/internal/guardrails"
 	"agentforge/internal/provider"
 	"context"
 	"errors"
@@ -174,6 +175,13 @@ func TestRevisionFingerprintBindsRecordRevision(t *testing.T) {
 	if withProvider == RevisionFingerprint(r) {
 		t.Fatal("metered-use grant did not change revision")
 	}
+	r.MeteredApproved = false
+	r.InstructionDigest = strings.Repeat("a", 64)
+	withInstructions := RevisionFingerprint(r)
+	r.InstructionDigest = strings.Repeat("b", 64)
+	if withInstructions == RevisionFingerprint(r) {
+		t.Fatal("instruction policy change did not change revision")
+	}
 }
 
 func TestExecutionApprovalRejectsStaleRevisionAndPlan(t *testing.T) {
@@ -191,7 +199,7 @@ func TestExecutionApprovalRejectsStaleRevisionAndPlan(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	r := Run{ID: id, Project: "/project", Task: "A", Provider: "manual", ProviderSpec: spec, Prompt: "approved prompt", Check: "true", Base: "base", Branch: "main", Worktree: filepath.Join(dir, "worktree"), Status: "planned", Timeout: 30}
+	r := Run{ID: id, Project: newGitTestRepository(t), Task: "A", Provider: "manual", ProviderSpec: spec, Prompt: "approved prompt", Check: "true", Base: "base", Branch: "main", Worktree: filepath.Join(dir, "worktree"), Status: "planned", Timeout: 30}
 	r.Policy = policy(r)
 	if err := r.save(dir); err != nil {
 		t.Fatal(err)
@@ -239,7 +247,7 @@ func TestConcurrentApprovalAcceptsOnlyReviewedRevisionOnce(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	r := Run{ID: id, Project: "/project", Task: "A", Provider: "manual", ProviderSpec: spec, Prompt: "plan", Check: "true", Base: "base", Branch: "main", Worktree: filepath.Join(dir, "worktree"), Status: "planned", Timeout: 30}
+	r := Run{ID: id, Project: newGitTestRepository(t), Task: "A", Provider: "manual", ProviderSpec: spec, Prompt: "plan", Check: "true", Base: "base", Branch: "main", Worktree: filepath.Join(dir, "worktree"), Status: "planned", Timeout: 30}
 	r.Policy = policy(r)
 	if err := r.save(dir); err != nil {
 		t.Fatal(err)
@@ -289,7 +297,7 @@ func TestMeteredApprovalCannotBeGrantedToManualProvider(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	r := Run{ID: id, Provider: "manual", ProviderSpec: spec, Project: "/project", Task: "A", Prompt: "plan", Check: "true", Base: "base", Branch: "main", Worktree: filepath.Join(dir, "worktree"), Status: "planned", Timeout: 30}
+	r := Run{ID: id, Provider: "manual", ProviderSpec: spec, Project: newGitTestRepository(t), Task: "A", Prompt: "plan", Check: "true", Base: "base", Branch: "main", Worktree: filepath.Join(dir, "worktree"), Status: "planned", Timeout: 30}
 	r.Policy = policy(r)
 	if err := r.save(dir); err != nil {
 		t.Fatal(err)
@@ -300,6 +308,61 @@ func TestMeteredApprovalCannotBeGrantedToManualProvider(t *testing.T) {
 	current, err := Show(root, id)
 	if err != nil || current.Status != "planned" || current.MeteredApproved {
 		t.Fatalf("unexpected state after invalid grant: status=%q grant=%t err=%v", current.Status, current.MeteredApproved, err)
+	}
+}
+
+func TestRunApprovalRejectsInstructionDrift(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "runs")
+	if err := os.MkdirAll(root, 0700); err != nil {
+		t.Fatal(err)
+	}
+	project := newGitTestRepository(t)
+	registry, err := provider.NewRegistry(&supervisedTestPlugin{spec: provider.Descriptor{ID: "manual-test", Version: "1.0.0", Mode: provider.ModeManual}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	planned, err := PlanSandboxWithRegistry(root, project, "TASK-POLICY", "manual-test", "backend-engineer", "approved prompt", "true", 5, "", registry)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(project, ".project", "CONTEXT.md")
+	if err := os.WriteFile(path, []byte("changed after planning\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	err = ExecuteAtRevisionWithRegistry(context.Background(), root, planned.ID, "approve", RevisionFingerprint(planned), "", ApprovalOptions{}, registry)
+	if err == nil || !strings.Contains(err.Error(), "project instructions changed after planning") {
+		t.Fatalf("approval error = %v, want instruction drift rejection", err)
+	}
+}
+
+func TestApprovedRunRejectsInstructionDriftBeforeStart(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "runs")
+	if err := os.MkdirAll(root, 0700); err != nil {
+		t.Fatal(err)
+	}
+	project := newGitTestRepository(t)
+	registry, err := provider.NewRegistry(&supervisedTestPlugin{spec: provider.Descriptor{ID: "manual-test", Version: "1.0.0", Mode: provider.ModeManual}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	planned, err := PlanSandboxWithRegistry(root, project, "TASK-POLICY", "manual-test", "backend-engineer", "approved prompt", "true", 5, "", registry)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ExecuteAtRevisionWithRegistry(context.Background(), root, planned.ID, "approve", RevisionFingerprint(planned), "", ApprovalOptions{}, registry); err != nil {
+		t.Fatal(err)
+	}
+	approved, err := Show(root, planned.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(project, ".project", "CONTEXT.md")
+	if err := os.WriteFile(path, []byte("changed after approval\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	err = ExecuteAtRevisionWithRegistry(context.Background(), root, planned.ID, "start", RevisionFingerprint(approved), "", ApprovalOptions{}, registry)
+	if err == nil || !strings.Contains(err.Error(), "project instructions changed after approval") {
+		t.Fatalf("start error = %v, want instruction drift rejection", err)
 	}
 }
 
@@ -450,6 +513,46 @@ func TestProviderFailureIsRecordedAndNotRetried(t *testing.T) {
 	}
 }
 
+func TestSubmitRejectsCandidateInstructionChanges(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "runs")
+	if err := os.MkdirAll(root, 0700); err != nil {
+		t.Fatal(err)
+	}
+	project := newGitTestRepository(t)
+	registry, err := provider.NewRegistry(&supervisedTestPlugin{spec: provider.Descriptor{ID: "manual-test", Version: "1.0.0", Mode: provider.ModeManual}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	planned, err := PlanSandboxWithRegistry(root, project, "TASK-POLICY", "manual-test", "backend-engineer", "approved prompt", "true", 5, "", registry)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ExecuteAtRevisionWithRegistry(context.Background(), root, planned.ID, "approve", RevisionFingerprint(planned), "", ApprovalOptions{}, registry); err != nil {
+		t.Fatal(err)
+	}
+	approved, err := Show(root, planned.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ExecuteAtRevisionWithRegistry(context.Background(), root, planned.ID, "start", RevisionFingerprint(approved), "", ApprovalOptions{}, registry); err != nil {
+		t.Fatal(err)
+	}
+	worktree := filepath.Join(root, planned.ID, "worktree")
+	if err := os.WriteFile(filepath.Join(worktree, ".project", "CONTEXT.md"), []byte("candidate rewrote project context\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	runGit(t, worktree, "add", ".project/CONTEXT.md")
+	runGit(t, worktree, "commit", "-m", "change project instructions")
+	manual, err := Show(root, planned.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = ExecuteAtRevisionWithRegistry(context.Background(), root, planned.ID, "submit", RevisionFingerprint(manual), "", ApprovalOptions{}, registry)
+	if err == nil || !strings.Contains(err.Error(), "candidate changed project instructions") {
+		t.Fatalf("submit error = %v, want candidate instruction change rejection", err)
+	}
+}
+
 func newGitTestRepository(t *testing.T) string {
 	t.Helper()
 	project := filepath.Join(t.TempDir(), "project")
@@ -459,10 +562,32 @@ func newGitTestRepository(t *testing.T) string {
 	runGit(t, project, "init", "-b", "main")
 	runGit(t, project, "config", "user.name", "AgentForge Test")
 	runGit(t, project, "config", "user.email", "agentforge-test@example.invalid")
-	if err := os.WriteFile(filepath.Join(project, "README.md"), []byte("base\n"), 0600); err != nil {
+	baseline, err := guardrails.Baseline()
+	if err != nil {
 		t.Fatal(err)
 	}
-	runGit(t, project, "add", "README.md")
+	block, err := guardrails.InstructionBlock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	write := func(name string, contents []byte) {
+		t.Helper()
+		path := filepath.Join(project, filepath.FromSlash(name))
+		if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, contents, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, name := range []string{"AGENTS.md", ".agentforge/AGENTS.md", "CLAUDE.md", "GEMINI.md", ".cursor/rules/agentforge.mdc"} {
+		write(name, append([]byte("project instructions\n\n"), block...))
+	}
+	write(".agentforge/PROJECT_GUARDRAILS.md", baseline)
+	for _, name := range []string{".project/CONTEXT.md", ".project/STATE.md", ".project/TASKS.md", ".project/HANDOFF.md", ".project/SECURITY_REGISTER.md", "README.md"} {
+		write(name, []byte("base\n"))
+	}
+	runGit(t, project, "add", ".")
 	runGit(t, project, "commit", "-m", "baseline")
 	return project
 }

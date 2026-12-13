@@ -37,7 +37,7 @@ agentforge validate SentinelAI
 agentforge sync SentinelAI
 ```
 
-Remove any v0.1 shell function named agentforge (`unset -f agentforge` and remove its definition from ~/.zshrc). Persist PATH and AGENTFORGE_HOME in ~/.zshrc. Use `register --name NAME PATH` to register without installing files. Flags precede paths. Registry defaults to ~/.config/agentforge/projects.json; override with AGENTFORGE_CONFIG_DIR. Registry writes are atomic but concurrent writers are not supported. Checkpoints append session records with Git evidence and user-reported notes; they do not run tests, update task completion, or commit. Review state and handoff manually or with the coding agent. Run `bash scripts/test.sh` and `bash scripts/test-cli.sh` to verify. Use trusted local repositories and do not put secrets in checkpoint notes. Existing shell scripts are retained.
+Remove any v0.1 shell function named agentforge (`unset -f agentforge` and remove its definition from ~/.zshrc). Persist PATH and AGENTFORGE_HOME in ~/.zshrc. Use `register --name NAME PATH` to register an already initialized project that passes managed guardrail validation; use `init` to adopt and bootstrap another repository. Flags precede paths. Registry defaults to ~/.config/agentforge/projects.json; override with AGENTFORGE_CONFIG_DIR. Registry writes are atomic but concurrent writers are not supported. Checkpoints append session records with Git evidence and user-reported notes; they do not run tests, update task completion, or commit. Review state and handoff manually or with the coding agent. Run `bash scripts/test.sh` and `bash scripts/test-cli.sh` to verify. Use trusted local repositories and do not put secrets in checkpoint notes. Existing shell scripts are retained.
 
 ## v0.3.0 structured context
 
@@ -63,6 +63,14 @@ agentforge skills upgrade --project SocialHub
 Task state lives in `.project/tasks.json`; existing Markdown remains untouched and must be reconciled manually. Adding a task is an explicit approval to track it, not to execute it. Verify executes the stored shell command with your local privileges: inspect it first, never verify untrusted repositories. Checks time out after five minutes; exit status and timestamp are stored, output is streamed, not archived. Verification is conservatively invalidated by changes to non-ignored Git-visible files outside `.project/`; ignored files, environment, external dependencies and submodules are not covered. Reconcile resets stale verified tasks to pending. Dependencies must exist before adding a task. A directory lock serializes task operations; remove a stale lock only after confirming no process is active. Registry concurrency remains a limitation.
 
 Skill comparison uses SHA-256 against the installed toolkit VERSION; diff prints hashes, not line diffs. Upgrade fills missing files only and preserves all differing files; no historical per-skill baseline or automatic replacement is implemented. Review changes manually. No agent execution or automatic commits.
+
+### Managed project guardrails (AF-008)
+
+`agentforge init --blueprint NAME PATH` installs a canonical `.agentforge/PROJECT_GUARDRAILS.md` and adds a managed guardrail block to Codex `AGENTS.md`, Claude `CLAUDE.md`, Gemini `GEMINI.md`, and Cursor `.cursor/rules/agentforge.mdc`. Existing instruction text outside that marked block is preserved. `agentforge register` and `agentforge validate` fail if the baseline, assistant instructions, or required project context are missing or modified; rerun `agentforge init` to restore managed files. Do not edit the canonical policy or marked blocks in a consumer project.
+
+Before planning a run, AgentForge validates onboarding and fingerprints the managed policy, recognized assistant instructions, project context/state/tasks/handoff/security register/session notes, accepted Markdown decisions, installed skills, and AgentForge standards/prompts. The digest is part of the run's approved policy and revision. Drift after planning blocks approval; drift after approval blocks start or merge. Candidates and verification commands cannot change recognized project instructions and still pass submission/verification.
+
+These checks apply to AgentForge's supported workflow. Model instructions are cooperative controls: they do not sandbox a provider, force every editor or arbitrary model call to comply, or protect against a process running as the same local user. Treat generated output as untrusted, review changes, and use least-privilege OS credentials. See [ADR-0019](docs/decisions/ADR-0019-project-guardrail-onboarding.md).
 
 ## v0.3.1 hardening
 

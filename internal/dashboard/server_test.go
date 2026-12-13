@@ -81,13 +81,13 @@ func TestActionPassesReviewedRevisionAndCandidate(t *testing.T) {
 	var err error
 	for time.Now().Before(deadline) {
 		got, err = os.ReadFile(argsPath)
-		if err == nil {
+		if err == nil && strings.Contains(string(got), "--yes\n") {
 			break
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	if err != nil {
-		t.Fatalf("command args were not recorded: %v", err)
+	if err != nil || !strings.Contains(string(got), "--yes\n") {
+		t.Fatalf("command args were not completely recorded: args=%q err=%v", got, err)
 	}
 	for _, want := range []string{"run", "merge", "--revision", strings.Repeat("b", 64), "--candidate", strings.Repeat("c", 40), "--yes"} {
 		if !strings.Contains(string(got), want) {

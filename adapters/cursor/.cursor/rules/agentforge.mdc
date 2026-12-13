@@ -1,5 +1,5 @@
 ---
-description: AgentForge project workflow
+description: AgentForge project guardrails
 alwaysApply: true
 ---
-Read the canonical project AGENTS.md and .agentforge/AGENTS.md, then .project/CONTEXT.md, STATE.md, TASKS.md and HANDOFF.md. Load relevant .agents/skills/*/SKILL.md explicitly if not discovered automatically. Preserve existing instructions and report conflicts.
+Read the canonical project AGENTS.md and `.agentforge/AGENTS.md`, then `.agentforge/PROJECT_GUARDRAILS.md`, `.project/CONTEXT.md`, STATE.md, TASKS.md and HANDOFF.md. Load relevant project skills explicitly. Run `agentforge validate` and stop on failure. Preserve existing instructions and report conflicts.

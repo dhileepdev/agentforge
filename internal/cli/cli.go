@@ -3,6 +3,7 @@ package cli
 import (
 	"agentforge/internal/dashboard"
 	"agentforge/internal/engine"
+	"agentforge/internal/guardrails"
 	"agentforge/internal/orchestrator"
 	"agentforge/internal/skills"
 	"agentforge/internal/store"
@@ -114,6 +115,9 @@ func register(name, p, b string) error {
 	if root != a {
 		return errors.New("register the repository root, not a subdirectory")
 	}
+	if e = validate(a); e != nil {
+		return fmt.Errorf("project guardrails must pass before registration: %w", e)
+	}
 	rp, e := registryPath()
 	if e != nil {
 		return e
@@ -167,7 +171,7 @@ func script(name string, args ...string) error {
 	return c.Run()
 }
 
-var required = []string{"AGENTS.md", ".agentforge/AGENTS.md", ".project/CONTEXT.md", ".project/STATE.md", ".project/TASKS.md", ".project/HANDOFF.md"}
+var required = []string{"AGENTS.md", ".agentforge/AGENTS.md", ".project/CONTEXT.md", ".project/STATE.md", ".project/TASKS.md", ".project/HANDOFF.md", ".project/SECURITY_REGISTER.md"}
 
 func validate(p string) error {
 	var missing []string
@@ -180,7 +184,7 @@ func validate(p string) error {
 	if len(missing) > 0 {
 		return fmt.Errorf("missing or empty: %s", strings.Join(missing, ", "))
 	}
-	return nil
+	return guardrails.ValidateProject(p)
 }
 func status(p string) error {
 	branch, e := git(p, "rev-parse", "--abbrev-ref", "HEAD")
