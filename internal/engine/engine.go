@@ -2,6 +2,8 @@
 package engine
 
 import (
+	"agentforge/internal/process"
+	"agentforge/internal/store"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
@@ -78,22 +80,11 @@ func validate(s State) error {
 	return nil
 }
 func save(p string, s State) error {
-	f, e := os.CreateTemp(filepath.Dir(p), "tasks-*")
+	b, e := json.MarshalIndent(s, "", "  ")
 	if e != nil {
 		return e
 	}
-	defer os.Remove(f.Name())
-	enc := json.NewEncoder(f)
-	enc.SetIndent("", "  ")
-	e = enc.Encode(s)
-	ce := f.Close()
-	if e != nil {
-		return e
-	}
-	if ce != nil {
-		return ce
-	}
-	return os.Rename(f.Name(), p)
+	return store.Write(p, b)
 }
 func fingerprint(p string) (string, error) {
 	c := exec.Command("git", "-C", p, "ls-files", "-z", "--cached", "--others", "--exclude-standard")
@@ -166,11 +157,14 @@ func ready(s State, t *Task, fp string) bool {
 func Run(p, group, op, id, title, deps, check string) error {
 	dir := filepath.Join(p, ".project")
 	path := filepath.Join(dir, "tasks.json")
-	lock := path + ".lock"
-	if e := os.Mkdir(lock, 0700); e != nil {
-		return fmt.Errorf("task lock: %w", e)
+	if _, e := os.Stat(path + ".lock"); e == nil {
+		return fmt.Errorf("legacy lock exists; confirm no v0.3.0 process is running before removing empty directory %s.lock", path)
 	}
-	defer os.Remove(lock)
+	unlock, e := store.Lock(path + ".flock")
+	if e != nil {
+		return e
+	}
+	defer unlock()
 	s, e := load(path)
 	if e != nil {
 		return e
@@ -196,9 +190,12 @@ func Run(p, group, op, id, title, deps, check string) error {
 					}
 				}
 			}
-			fmt.Printf("Structured tasks: %d; legacy Markdown requires manual reconciliation\n", len(keys))
+			fmt.Printf("Structured tasks: %d\n", len(keys))
 			if op == "reconcile" {
-				return save(path, s)
+				if e := save(path, s); e != nil {
+					return e
+				}
+				return reconcileMarkdown(dir, s, fp)
 			}
 			return nil
 		}
@@ -253,16 +250,40 @@ func Run(p, group, op, id, title, deps, check string) error {
 		fmt.Println("Executing explicitly requested check:", t.Check)
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 		defer cancel()
-		c := exec.CommandContext(ctx, "bash", "-c", t.Check)
+		c := process.Command(ctx, "bash", "-c", t.Check)
 		c.Dir = p
-		c.Stdout = os.Stdout
-		c.Stderr = os.Stderr
+		logdir := filepath.Join(dir, "evidence")
+		if e := os.MkdirAll(logdir, 0700); e != nil {
+			return e
+		}
+		log, e := os.CreateTemp(logdir, "run-*.log")
+		if e != nil {
+			return e
+		}
+		defer log.Close()
+		c.Stdout = io.MultiWriter(os.Stdout, log)
+		c.Stderr = io.MultiWriter(os.Stderr, log)
 		err := c.Run()
+		if e := log.Sync(); e != nil {
+			return e
+		}
+		if e := log.Close(); e != nil {
+			return e
+		}
 		after, e := fingerprint(p)
 		if e != nil {
 			return e
 		}
+		record := map[string]interface{}{"task": id, "command": t.Check, "time": time.Now().UTC(), "before": fp, "after": after, "success": err == nil && after == fp, "result": fmt.Sprint(err), "log": filepath.Base(log.Name())}
+		raw, e := json.MarshalIndent(record, "", "  ")
+		if e != nil {
+			return e
+		}
+		if e = store.Write(log.Name()+".json", raw); e != nil {
+			return e
+		}
 		t.Evidence = fmt.Sprintf("%s command=%q result=%v", time.Now().UTC().Format(time.RFC3339), t.Check, err)
+		t.Evidence += " log=" + filepath.Base(log.Name())
 		t.Fingerprint = fp
 		t.Status = "pending"
 		if err == nil && after == fp {
@@ -280,4 +301,27 @@ func Run(p, group, op, id, title, deps, check string) error {
 		return nil
 	}
 	return fmt.Errorf("unknown task command")
+}
+
+// Eligible returns the approved task definition only when dependencies are current.
+func Eligible(p, id string) (Task, error) {
+	path := filepath.Join(p, ".project", "tasks.json")
+	unlock, e := store.Lock(path + ".flock")
+	if e != nil {
+		return Task{}, e
+	}
+	defer unlock()
+	s, e := load(path)
+	if e != nil {
+		return Task{}, e
+	}
+	fp, e := fingerprint(p)
+	if e != nil {
+		return Task{}, e
+	}
+	t := s.Tasks[id]
+	if t == nil || !ready(s, t, fp) || verified(s, id, fp) {
+		return Task{}, fmt.Errorf("task missing, blocked or already verified")
+	}
+	return *t, nil
 }

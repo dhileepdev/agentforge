@@ -1,14 +1,23 @@
 package skills
 
 import (
+	"agentforge/internal/store"
 	"bytes"
 	"crypto/sha256"
+	"encoding/json"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"strings"
 )
 
-// Drift is measured against the installed toolkit release, never overwritten implicitly.
+type Baseline struct {
+	Version string `json:"version"`
+	Hash    string `json:"sha256"`
+}
+
+func hash(b []byte) string { return fmt.Sprintf("%x", sha256.Sum256(b)) }
 func Run(home, p, op string) error {
 	if op != "outdated" && op != "diff" && op != "upgrade" {
 		return fmt.Errorf("unknown skills command")
@@ -17,7 +26,27 @@ func Run(home, p, op string) error {
 	if e != nil {
 		return e
 	}
-	fmt.Printf("Toolkit release: %s\n", v)
+	version := strings.TrimSpace(string(v))
+	fmt.Println("Toolkit release:", version)
+	dir := filepath.Join(p, ".project")
+	unlock, e := store.Lock(filepath.Join(dir, "skills.flock"))
+	if e != nil {
+		return e
+	}
+	defer unlock()
+	manifest := filepath.Join(dir, "skills-manifest.json")
+	m := map[string]Baseline{}
+	raw, e := os.ReadFile(manifest)
+	if e == nil {
+		if e = json.Unmarshal(raw, &m); e != nil {
+			return e
+		}
+		if m == nil {
+			return fmt.Errorf("null manifest")
+		}
+	} else if !os.IsNotExist(e) {
+		return e
+	}
 	entries, e := os.ReadDir(filepath.Join(home, "skills"))
 	if e != nil {
 		return e
@@ -26,38 +55,59 @@ func Run(home, p, op string) error {
 		if !entry.IsDir() {
 			continue
 		}
-		src, e := os.ReadFile(filepath.Join(home, "skills", entry.Name(), "SKILL.md"))
+		source := filepath.Join(home, "skills", entry.Name(), "SKILL.md")
+		src, e := os.ReadFile(source)
 		if e != nil {
 			return e
 		}
 		for _, base := range []string{".agents", ".claude", ".cursor", ".gemini"} {
-			dst := filepath.Join(p, base, "skills", entry.Name(), "SKILL.md")
+			rel := filepath.Join(base, "skills", entry.Name(), "SKILL.md")
+			dst := filepath.Join(p, rel)
 			b, e := os.ReadFile(dst)
-			if os.IsNotExist(e) {
-				fmt.Println("missing", dst)
-				if op == "upgrade" {
+			missing := os.IsNotExist(e)
+			if e != nil && !missing {
+				return e
+			}
+			old, known := m[rel]
+			same := !missing && bytes.Equal(b, src)
+			clean := known && !missing && hash(b) == old.Hash
+			switch {
+			case missing:
+				fmt.Println("missing", rel)
+			case same:
+			case clean:
+				fmt.Println("outdated", rel)
+			case known && old.Hash == hash(src):
+				fmt.Println("local customization (preserved)", rel)
+			default:
+				fmt.Println("drift/conflict (preserved)", rel)
+			}
+			if op == "diff" && !missing && !same {
+				c := exec.Command("diff", "-u", dst, source)
+				out, err := c.CombinedOutput()
+				fmt.Print(string(out))
+				if err != nil {
+					if x, ok := err.(*exec.ExitError); !ok || x.ExitCode() != 1 {
+						return err
+					}
+				}
+			}
+			if op == "upgrade" && (missing || same || clean) {
+				if !same {
 					if e = os.MkdirAll(filepath.Dir(dst), 0755); e != nil {
 						return e
 					}
-					f, e := os.OpenFile(dst, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0644)
-					if e != nil {
-						return e
-					}
-					_, e = f.Write(src)
-					f.Close()
-					if e != nil {
+					if e = store.Write(dst, src); e != nil {
 						return e
 					}
 				}
-				continue
-			}
-			if e != nil {
-				return e
-			}
-			if !bytes.Equal(b, src) {
-				fmt.Println("drift (preserved)", dst)
-				if op == "diff" {
-					fmt.Printf("local sha256=%x upstream sha256=%x\n", sha256.Sum256(b), sha256.Sum256(src))
+				m[rel] = Baseline{version, hash(src)}
+				data, e := json.MarshalIndent(m, "", "  ")
+				if e != nil {
+					return e
+				}
+				if e = store.Write(manifest, data); e != nil {
+					return e
 				}
 			}
 		}

@@ -63,3 +63,56 @@ agentforge skills upgrade --project SocialHub
 Task state lives in `.project/tasks.json`; existing Markdown remains untouched and must be reconciled manually. Adding a task is an explicit approval to track it, not to execute it. Verify executes the stored shell command with your local privileges: inspect it first, never verify untrusted repositories. Checks time out after five minutes; exit status and timestamp are stored, output is streamed, not archived. Verification is conservatively invalidated by changes to non-ignored Git-visible files outside `.project/`; ignored files, environment, external dependencies and submodules are not covered. Reconcile resets stale verified tasks to pending. Dependencies must exist before adding a task. A directory lock serializes task operations; remove a stale lock only after confirming no process is active. Registry concurrency remains a limitation.
 
 Skill comparison uses SHA-256 against the installed toolkit VERSION; diff prints hashes, not line diffs. Upgrade fills missing files only and preserves all differing files; no historical per-skill baseline or automatic replacement is implemented. Review changes manually. No agent execution or automatic commits.
+
+## v0.3.1 hardening
+
+Upgrade with `bash scripts/install.sh`, update AGENTFORGE_HOME, remove the old shell function, and verify `agentforge version` returns 0.3.1. Do not run older binaries concurrently with this release.
+
+- `task verify` retains each completed attempt in `.project/evidence/run-*.log` and matching `.json` metadata. Logs may contain secrets; review before sharing. Interrupted attempts may leave orphan logs. No retention policy is automatic.
+- `context reconcile` refreshes a marked task snapshot in STATE.md, TASKS.md and HANDOFF.md; prose outside markers is preserved. JSON remains authoritative. This is one-way reconciliation, not a Markdown parser. Files are individually atomic, not a multi-file transaction.
+- `skills upgrade` records per-path release/hash baselines in `.project/skills-manifest.json`. Matching or missing files establish baselines; unchanged baseline files upgrade automatically; customized or unknown divergent files are preserved. This is conservative three-way classification, not automatic text merging. `skills diff` displays unified local/upstream diffs.
+- Registry, tasks and skills use local Unix advisory locks. Locks release automatically on process exit; persistent `.flock` files must not be deleted while any process may use them. For old `tasks.json.lock` directories, stop all old processes and use `rmdir .project/tasks.json.lock` only after confirming no writer remains. Locks do not coordinate external editors or old binaries.
+- Add `.project/*.flock` and `.project/evidence/` to local Git excludes if appropriate; keep evidence private and back it up separately. Never commit secret-bearing logs.
+
+Run `go vet ./...`, `go test -race ./...`, `bash scripts/test.sh`, `bash scripts/test-cli.sh`, and `bash scripts/test-hardening.sh`. CI is configured for Linux and macOS; remote execution is not implied.
+
+## v0.4.0: supervised execution (experimental)
+
+Install with `bash scripts/install.sh`; update AGENTFORGE_HOME to this checkout. Existing commands remain supported. Commit project context and task definitions before planning. Ignore `.project/*.flock` and `.project/evidence/` locally; never commit secrets. Use trusted repositories and reviewed check commands only.
+
+```bash
+agentforge task add --project demo --id A --title 'Implement feature' --check 'go test ./...'
+# Review and commit the task definition and project changes first.
+agentforge run plan --project demo --task A --provider manual --role backend-engineer --prompt 'Implement approved feature' --timeout 300
+# Set ID to the printed run ID.
+agentforge run show --id "$ID"
+agentforge run approve --id "$ID" --yes
+agentforge run start --id "$ID"
+# Read Worktree from show; edit and commit changes there, not in the main checkout.
+agentforge run submit --id "$ID"
+agentforge run verify --id "$ID"
+agentforge run review --id "$ID"
+agentforge run merge --id "$ID" --yes
+agentforge task verify --project demo --id A
+agentforge context reconcile --project demo
+```
+
+Providers: manual, codex, claude, gemini. CLI flags are provisional and require locally installed/authenticated vendor tools; no live vendor execution was tested. No bypass flags are supplied. Use manual for Cursor or incompatible versions. Agent output is not trusted as verification. A human must commit the candidate in the worktree before submission. Merge is fast-forward only to the original clean branch at the original base. No automatic push. Reverify the structured task on the target after merge; other task evidence may become stale.
+
+`run list`, `run show --id ID`, `run cancel --id ID` (active subprocess), `run recover --id ID` (interrupted state, marks failed and requires manual inspection). Runs and logs are under `$AGENTFORGE_CONFIG_DIR/runs` or `~/.config/agentforge/runs`. Worktrees are retained for review; remove manually with `git worktree remove PATH` only after preserving changes. Never delete active lock files. Cancellation uses Unix process groups, not a security sandbox; escaped descendants are not guaranteed to stop. Manual work has no enforced timeout. Logs may contain secrets; restrict access and delete according to local policy. Do not use unattended execution. Concurrent external Git writers, malicious repository hooks, ignored files, modified verification scripts, and direct edits to state are not prevented. No automatic scheduler or parallel task reservation is implemented.
+
+Run `go vet ./...`, `go test -race ./...`, and `bash scripts/test-orchestration.sh` plus existing regression scripts. CI matrix configured for Linux/macOS; native macOS and live provider checks remain pending.
+
+## v0.4.1: supervised execution hardening
+
+Stop older AgentForge processes before upgrading. Install with `bash scripts/install.sh`, update AGENTFORGE_HOME and check `agentforge version`. Existing registry and tasks remain readable. Legacy approved runs without policy fingerprints must be abandoned and replanned; legacy verified runs without evidence seals cannot merge through the new gate.
+
+- `agentforge run capabilities`: executable presence, not authentication or version compatibility.
+- `agentforge run abandon --id ID --yes`: release a non-running reservation without deleting work.
+- `agentforge run cleanup --id ID --yes`: remove a clean merged worktree, retaining its branch and record.
+- `agentforge run prune --days 30 --yes`: remove terminal-run output logs older than 30 days. Evidence verification then cannot be repeated from those logs.
+- `agentforge run plan --project demo --task A --prompt '...' --provider manual --sandbox-image IMAGE@sha256:DIGEST`: optional Docker verification only. Use a locally installed trusted digest-pinned image containing bash and the test tools. Network disabled, read-only source mount, unprivileged UID, bounded resources. Tests needing writable source or network will fail. Agent execution itself remains on host. Docker daemon and image behavior are not a security guarantee.
+
+Reservations use persisted run records and a global planning lock; all nonterminal records reserve the canonical project path/task pair. Existing duplicates are not automatically resolved. Approval fingerprints and verification log seals detect accidental edits, not a malicious local user who can rewrite both data and hashes. Candidate-controlled tests can still be weakened: review test diffs and use external trusted checks where appropriate. Logs are best-effort redacted, capped at roughly 4 MiB and oversized lines omitted; do not put secrets in prompts or commands. Older logs and task-engine logs are not retroactively redacted. Run output is written to disk rather than streamed. Recovery recognizes a completed fast-forward merge when the target matches the sealed candidate; other interruptions fail conservatively. No unattended scheduler is enabled.
+
+Run `go vet ./...`, `go test -race ./...` and `bash scripts/test-security.sh` in addition to previous suites. Docker and vendor CLI live tests require local setup.

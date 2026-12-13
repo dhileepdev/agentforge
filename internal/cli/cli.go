@@ -2,20 +2,26 @@ package cli
 
 import (
 	"agentforge/internal/engine"
+	"agentforge/internal/orchestrator"
 	"agentforge/internal/skills"
+	"agentforge/internal/store"
+	"context"
 	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
+	"syscall"
 	"time"
 )
 
-const version = "0.3.0"
+const version = "0.4.1"
 
 type Project struct {
 	Path      string `json:"path"`
@@ -107,6 +113,15 @@ func register(name, p, b string) error {
 	if root != a {
 		return errors.New("register the repository root, not a subdirectory")
 	}
+	rp, e := registryPath()
+	if e != nil {
+		return e
+	}
+	unlock, e := store.Lock(rp + ".flock")
+	if e != nil {
+		return e
+	}
+	defer unlock()
 	r, e := load()
 	if e != nil {
 		return e
@@ -230,6 +245,8 @@ func Run(args []string) error {
 	cmd := args[0]
 	a := args[1:]
 	switch cmd {
+	case "run":
+		return runAgent(a)
 	case "task", "context", "skills":
 		if len(a) < 1 {
 			return errors.New("provide subcommand")
@@ -397,4 +414,115 @@ func Run(args []string) error {
 		}
 	}
 	return fmt.Errorf("unknown command %q", cmd)
+}
+
+func runAgent(a []string) error {
+	if len(a) == 0 {
+		return errors.New("run plan|show|approve|start|submit|verify|review|merge|cancel|recover|list|capabilities|abandon|cleanup|prune")
+	}
+	f := flag.NewFlagSet("run", flag.ContinueOnError)
+	project := f.String("project", ".", "project")
+	id := f.String("id", "", "run ID")
+	task := f.String("task", "", "task ID")
+	provider := f.String("provider", "manual", "provider")
+	role := f.String("role", "backend-engineer", "specialist")
+	prompt := f.String("prompt", "", "approved task instructions")
+	timeout := f.Int("timeout", 300, "seconds")
+	yes := f.Bool("yes", false, "explicit approval")
+	sandbox := f.String("sandbox-image", "", "digest-pinned Docker verification image")
+	days := f.Int("days", 30, "log retention days")
+	if e := f.Parse(a[1:]); e != nil {
+		return e
+	}
+	if f.NArg() != 0 {
+		return errors.New("unexpected arguments")
+	}
+	rp, e := registryPath()
+	if e != nil {
+		return e
+	}
+	root, e := filepath.Abs(filepath.Join(filepath.Dir(rp), "runs"))
+	if e != nil {
+		return e
+	}
+	switch a[0] {
+	case "plan":
+		p, e := resolve(*project)
+		if e != nil {
+			return e
+		}
+		if e = validate(p); e != nil {
+			return e
+		}
+		t, e := engine.Eligible(p, *task)
+		if e != nil {
+			return e
+		}
+		h, e := home()
+		if e != nil {
+			return e
+		}
+		if !regexp.MustCompile(`^[a-z-]+$`).MatchString(*role) {
+			return errors.New("invalid role")
+		}
+		skill, e := os.ReadFile(filepath.Join(h, "skills", *role, "SKILL.md"))
+		if e != nil {
+			return e
+		}
+		r, e := orchestrator.PlanSandbox(root, p, *task, *provider, *role, "Read project AGENTS.md. Task: "+t.Title+"\n"+*prompt+"\nSpecialist instructions:\n"+string(skill), t.Check, *timeout, *sandbox)
+		if e == nil {
+			fmt.Println(r.ID)
+		}
+		return e
+	case "list":
+		entries, e := os.ReadDir(root)
+		if os.IsNotExist(e) {
+			return nil
+		}
+		if e != nil {
+			return e
+		}
+		for _, entry := range entries {
+			if r, e := orchestrator.Show(root, entry.Name()); e == nil {
+				fmt.Println(r.ID, r.Status, r.Project, r.Task)
+			}
+		}
+		return nil
+	case "show":
+		r, e := orchestrator.Show(root, *id)
+		if e != nil {
+			return e
+		}
+		b, e := json.MarshalIndent(r, "", "  ")
+		fmt.Println(string(b))
+		return e
+	case "capabilities":
+		orchestrator.Capabilities()
+		return nil
+	case "prune":
+		if !*yes {
+			return errors.New("explicit --yes required")
+		}
+		return orchestrator.Prune(root, *days)
+	case "approve", "merge", "cleanup", "abandon":
+		if !*yes {
+			return errors.New("explicit --yes required after human review")
+		}
+	}
+	if a[0] == "start" {
+		r, e := orchestrator.Show(root, *id)
+		if e != nil {
+			return e
+		}
+		t, e := engine.Eligible(r.Project, r.Task)
+		if e != nil {
+			return e
+		}
+		if t.Check != r.Check {
+			return errors.New("task check changed; replan")
+		}
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	return orchestrator.Execute(ctx, root, *id, a[0])
 }
