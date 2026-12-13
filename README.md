@@ -20,7 +20,7 @@ Review changes in this repository and commit new versions. Consumer repositories
 
 ## v0.2.0 Go CLI
 
-Requires Go 1.22+, Git and Bash. No external Go modules required.
+Requires Go 1.22+, Git and Bash. The module selects the security-patched Go 1.27.5 toolchain; Go's default toolchain mode downloads it when the installed Go is older. Set `GOTOOLCHAIN=local` only when the local toolchain is already at least 1.27.5. No external application modules are required.
 
 ```sh
 export AGENTFORGE_HOME="$PWD" # from toolkit root
@@ -115,7 +115,7 @@ Stop older AgentForge processes before upgrading. Install with `bash scripts/ins
 
 Reservations use persisted run records and a global planning lock; all nonterminal records reserve the canonical project path/task pair. Existing duplicates are not automatically resolved. Approval fingerprints and verification log seals detect accidental edits, not a malicious local user who can rewrite both data and hashes. Candidate-controlled tests can still be weakened: review test diffs and use external trusted checks where appropriate. Logs are best-effort redacted, capped at roughly 4 MiB and oversized lines omitted; do not put secrets in prompts or commands. Older logs and task-engine logs are not retroactively redacted. Run output is written to disk rather than streamed. Recovery recognizes a completed fast-forward merge when the target matches the sealed candidate; other interruptions fail conservatively. No unattended scheduler is enabled.
 
-Run `go vet ./...`, `go test -race ./...` and `bash scripts/test-security.sh` in addition to previous suites. Docker and vendor CLI live tests require local setup.
+Run `go vet ./...`, `go test -race ./...`, `bash scripts/test-security.sh` and `bash scripts/test-vuln.sh` in addition to previous suites. Docker and vendor CLI live tests require local setup.
 
 ## v0.5.0 local dashboard
 
