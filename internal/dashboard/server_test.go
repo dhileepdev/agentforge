@@ -111,6 +111,81 @@ func TestActionPassesReviewedRevisionAndCandidate(t *testing.T) {
 	t.Fatal("operation completion was not durably journaled")
 }
 
+func TestActionPassesExplicitMeteredApproval(t *testing.T) {
+	dir := t.TempDir()
+	argsPath := filepath.Join(dir, "args")
+	exe := filepath.Join(dir, "fake-agentforge")
+	if err := os.WriteFile(exe, []byte("#!/bin/sh\nprintf '%s\\n' \"$@\" > '"+argsPath+"'\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	s := New("127.0.0.1:8765", dir, exe)
+	s.issueLocked(httptest.NewRecorder())
+	form := url.Values{
+		"csrf":          {s.csrf},
+		"op":            {"approve"},
+		"id":            {strings.Repeat("a", 24)},
+		"confirm":       {"yes"},
+		"revision":      {strings.Repeat("b", 64)},
+		"allow-metered": {"yes"},
+	}
+	r := httptest.NewRequest("POST", "http://"+s.host+"/action", strings.NewReader(form.Encode()))
+	r.RemoteAddr = "127.0.0.1:1234"
+	r.Header.Set("Origin", "http://"+s.host)
+	r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	r.AddCookie(&http.Cookie{Name: "af_session", Value: s.session})
+	w := httptest.NewRecorder()
+	s.ServeHTTP(w, r)
+	if w.Code != 202 {
+		t.Fatalf("action status %d: %s", w.Code, w.Body.String())
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	var args []byte
+	for time.Now().Before(deadline) {
+		var err error
+		args, err = os.ReadFile(argsPath)
+		if err == nil && strings.Contains(string(args), "--yes\n") {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if !strings.Contains(string(args), "--yes\n") {
+		t.Fatalf("approval command did not finish recording arguments: %s", args)
+	}
+	for _, want := range []string{"run", "approve", "--revision", "--allow-metered", "--yes"} {
+		if !strings.Contains(string(args), want) {
+			t.Errorf("command arguments missing %q: %s", want, args)
+		}
+	}
+	deadline = time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		operations, err := s.loadOperations()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(operations) == 1 && operations[0].Status == "succeeded" {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatal("metered approval action did not finish")
+}
+
+func TestActionRejectsMalformedMeteredApproval(t *testing.T) {
+	s := New("127.0.0.1:8765", t.TempDir(), "/bin/false")
+	s.issueLocked(httptest.NewRecorder())
+	form := url.Values{"csrf": {s.csrf}, "op": {"approve"}, "id": {strings.Repeat("a", 24)}, "confirm": {"yes"}, "revision": {strings.Repeat("b", 64)}, "allow-metered": {"true"}}
+	r := httptest.NewRequest("POST", "http://"+s.host+"/action", strings.NewReader(form.Encode()))
+	r.RemoteAddr = "127.0.0.1:1234"
+	r.Header.Set("Origin", "http://"+s.host)
+	r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	r.AddCookie(&http.Cookie{Name: "af_session", Value: s.session})
+	w := httptest.NewRecorder()
+	s.ServeHTTP(w, r)
+	if w.Code != 400 || !strings.Contains(w.Body.String(), "invalid metered approval") {
+		t.Fatalf("malformed metered approval status=%d body=%s", w.Code, w.Body.String())
+	}
+}
+
 func TestStopOperationsCancelsAndJournalsActiveCommand(t *testing.T) {
 	dir := t.TempDir()
 	exe := filepath.Join(dir, "fake-agentforge")

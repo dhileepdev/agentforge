@@ -450,6 +450,7 @@ func runAgent(a []string) error {
 	candidate := f.String("candidate", "", "candidate commit shown by run show")
 	timeout := f.Int("timeout", 300, "seconds")
 	yes := f.Bool("yes", false, "explicit approval")
+	allowMetered := f.Bool("allow-metered", false, "explicitly approve potential metered provider charges")
 	sandbox := f.String("sandbox-image", "", "digest-pinned Docker verification image")
 	days := f.Int("days", 30, "log retention days")
 	if e := f.Parse(a[1:]); e != nil {
@@ -457,6 +458,9 @@ func runAgent(a []string) error {
 	}
 	if f.NArg() != 0 {
 		return errors.New("unexpected arguments")
+	}
+	if *allowMetered && a[0] != "approve" {
+		return errors.New("--allow-metered is only valid with run approve")
 	}
 	rp, e := registryPath()
 	if e != nil {
@@ -549,5 +553,5 @@ func runAgent(a []string) error {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	return orchestrator.ExecuteAtRevision(ctx, root, *id, a[0], *revision, *candidate)
+	return orchestrator.ExecuteAtRevisionWithApproval(ctx, root, *id, a[0], *revision, *candidate, orchestrator.ApprovalOptions{AllowMetered: *allowMetered})
 }

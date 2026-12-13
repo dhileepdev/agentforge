@@ -1,6 +1,7 @@
 package orchestrator
 
 import (
+	"agentforge/internal/provider"
 	"agentforge/internal/store"
 	"crypto/sha256"
 	"encoding/hex"
@@ -11,6 +12,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -20,27 +22,29 @@ func digest(b []byte) string { h := sha256.Sum256(b); return hex.EncodeToString(
 // plan. Keep the field list and order explicit: approvals must not depend on Go's
 // default struct encoding or a map's iteration order.
 type planRecord struct {
-	Version  int    `json:"version"`
-	ID       string `json:"id"`
-	Project  string `json:"project"`
-	Task     string `json:"task"`
-	Provider string `json:"provider"`
-	Role     string `json:"role"`
-	Prompt   string `json:"prompt"`
-	Check    string `json:"check"`
-	Base     string `json:"base"`
-	Branch   string `json:"branch"`
-	Worktree string `json:"worktree"`
-	Timeout  int    `json:"timeout"`
-	Sandbox  string `json:"sandbox"`
+	Version         int                 `json:"version"`
+	ID              string              `json:"id"`
+	Project         string              `json:"project"`
+	Task            string              `json:"task"`
+	Provider        string              `json:"provider"`
+	Role            string              `json:"role"`
+	Prompt          string              `json:"prompt"`
+	Check           string              `json:"check"`
+	Base            string              `json:"base"`
+	Branch          string              `json:"branch"`
+	Worktree        string              `json:"worktree"`
+	Timeout         int                 `json:"timeout"`
+	Sandbox         string              `json:"sandbox"`
+	ProviderSpec    provider.Descriptor `json:"provider_spec"`
+	MeteredApproved bool                `json:"metered_approved"`
 }
 
 func policy(r Run) string {
 	b, _ := json.Marshal(planRecord{
-		Version: 1, ID: r.ID, Project: r.Project, Task: r.Task,
+		Version: 2, ID: r.ID, Project: r.Project, Task: r.Task,
 		Provider: r.Provider, Role: r.Role, Prompt: r.Prompt, Check: r.Check,
 		Base: r.Base, Branch: r.Branch, Worktree: r.Worktree,
-		Timeout: r.Timeout, Sandbox: r.Sandbox,
+		Timeout: r.Timeout, Sandbox: r.Sandbox, ProviderSpec: r.ProviderSpec, MeteredApproved: r.MeteredApproved,
 	})
 	return digest(b)
 }
@@ -49,32 +53,34 @@ func policy(r Run) string {
 // It deliberately excludes Updated, which changes on every persistence operation.
 func RevisionFingerprint(r Run) string {
 	canonical := struct {
-		Version          int    `json:"version"`
-		ID               string `json:"id"`
-		Project          string `json:"project"`
-		Task             string `json:"task"`
-		Provider         string `json:"provider"`
-		Role             string `json:"role"`
-		Prompt           string `json:"prompt"`
-		Check            string `json:"check"`
-		Base             string `json:"base"`
-		Branch           string `json:"branch"`
-		Worktree         string `json:"worktree"`
-		Status           string `json:"status"`
-		Candidate        string `json:"candidate"`
-		Verified         string `json:"verified"`
-		Error            string `json:"error"`
-		Sandbox          string `json:"sandbox"`
-		Policy           string `json:"policy"`
-		ApprovedRevision string `json:"approved_revision"`
-		Timeout          int    `json:"timeout"`
+		Version          int                 `json:"version"`
+		ID               string              `json:"id"`
+		Project          string              `json:"project"`
+		Task             string              `json:"task"`
+		Provider         string              `json:"provider"`
+		Role             string              `json:"role"`
+		Prompt           string              `json:"prompt"`
+		Check            string              `json:"check"`
+		Base             string              `json:"base"`
+		Branch           string              `json:"branch"`
+		Worktree         string              `json:"worktree"`
+		Status           string              `json:"status"`
+		Candidate        string              `json:"candidate"`
+		Verified         string              `json:"verified"`
+		Error            string              `json:"error"`
+		Sandbox          string              `json:"sandbox"`
+		Policy           string              `json:"policy"`
+		ApprovedRevision string              `json:"approved_revision"`
+		Timeout          int                 `json:"timeout"`
+		ProviderSpec     provider.Descriptor `json:"provider_spec"`
+		MeteredApproved  bool                `json:"metered_approved"`
 	}{
-		Version: 1, ID: r.ID, Project: r.Project, Task: r.Task,
+		Version: 2, ID: r.ID, Project: r.Project, Task: r.Task,
 		Provider: r.Provider, Role: r.Role, Prompt: r.Prompt, Check: r.Check,
 		Base: r.Base, Branch: r.Branch, Worktree: r.Worktree, Status: r.Status,
 		Candidate: r.Candidate, Verified: r.Verified, Error: r.Error,
 		Sandbox: r.Sandbox, Policy: r.Policy, ApprovedRevision: r.ApprovedRevision,
-		Timeout: r.Timeout,
+		Timeout: r.Timeout, ProviderSpec: r.ProviderSpec, MeteredApproved: r.MeteredApproved,
 	}
 	b, _ := json.Marshal(canonical)
 	return digest(b)
@@ -121,10 +127,33 @@ func evidence(d string, r Run) error {
 	return nil
 }
 
-var secretLine = regexp.MustCompile(`(?i)(bearer\s+\S+|(?:api[_-]?key|token|password|secret|authorization)\s*[:=]\s*[^\s]+)`)
+var (
+	secretLine        = regexp.MustCompile(`(?i)(bearer\s+\S+|(?:api[_-]?key|token|password|secret|authorization)\s*[:=]\s*[^\s]+)`)
+	secretEnvironment = regexp.MustCompile(`(?i)(token|secret|password|key)`)
+)
+
+type redactedExecutionError struct {
+	message string
+	cause   error
+}
+
+func (e redactedExecutionError) Error() string { return e.message }
+func (e redactedExecutionError) Unwrap() error { return e.cause }
+
+func redactSensitiveText(value string) string {
+	value = secretLine.ReplaceAllString(value, "[REDACTED]")
+	for _, entry := range os.Environ() {
+		key, secret, ok := strings.Cut(entry, "=")
+		if ok && len(secret) >= 4 && secretEnvironment.MatchString(key) {
+			value = strings.ReplaceAll(value, secret, "[REDACTED]")
+		}
+	}
+	return value
+}
 
 // Bounded line buffering handles secrets split across writes. Oversized lines are discarded.
 type redactor struct {
+	mu      sync.Mutex
 	out     *os.File
 	pending []byte
 	dropped bool
@@ -132,17 +161,17 @@ type redactor struct {
 }
 
 func (w *redactor) flush() error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.flushLine()
+}
+
+func (w *redactor) flushLine() error {
 	s := string(w.pending)
 	if w.dropped {
 		s = "[oversized line omitted]"
 	}
-	s = secretLine.ReplaceAllString(s, "[REDACTED]")
-	for _, v := range os.Environ() {
-		k, val, ok := strings.Cut(v, "=")
-		if ok && len(val) >= 4 && regexp.MustCompile(`(?i)(token|secret|password|key)`).MatchString(k) {
-			s = strings.ReplaceAll(s, val, "[REDACTED]")
-		}
-	}
+	s = redactSensitiveText(s)
 	w.pending = nil
 	w.dropped = false
 	if w.written >= 4<<20 {
@@ -153,9 +182,11 @@ func (w *redactor) flush() error {
 	return e
 }
 func (w *redactor) Write(b []byte) (int, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
 	for _, c := range b {
 		if c == '\n' {
-			if e := w.flush(); e != nil {
+			if e := w.flushLine(); e != nil {
 				return 0, e
 			}
 		} else if len(w.pending) < 65536 {
@@ -167,13 +198,28 @@ func (w *redactor) Write(b []byte) (int, error) {
 	return len(b), nil
 }
 func Capabilities() {
-	for _, n := range []string{"codex", "claude", "gemini", "docker"} {
-		p, e := exec.LookPath(n)
-		if e != nil {
-			fmt.Printf("%s unavailable\n", n)
-		} else {
-			fmt.Printf("%s %s (presence only)\n", n, p)
+	registry, err := provider.DefaultRegistry()
+	if err != nil {
+		fmt.Printf("provider registry unavailable: %v\n", err)
+		return
+	}
+	for _, spec := range registry.Descriptors() {
+		availability := "registered"
+		if spec.Mode == provider.ModeCLI {
+			if executable, err := registry.Executable(spec.ID); err != nil {
+				availability = "unavailable"
+			} else {
+				availability = "present: " + executable + " (presence only)"
+			}
 		}
+		fmt.Printf("%s mode=%s availability=%s network=%t metered=%t host_credentials=%t worktree_read=%t worktree_write=%t\n",
+			spec.ID, spec.Mode, availability, spec.Capabilities.Network, spec.Capabilities.Metered,
+			spec.Capabilities.HostCredentials, spec.Capabilities.WorktreeRead, spec.Capabilities.WorktreeWrite)
+	}
+	if docker, err := exec.LookPath("docker"); err != nil {
+		fmt.Println("docker unavailable")
+	} else {
+		fmt.Printf("docker %s (presence only)\n", docker)
 	}
 }
 func Prune(root string, days int) error {

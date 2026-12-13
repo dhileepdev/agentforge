@@ -443,6 +443,16 @@ func (s *Server) action(w http.ResponseWriter, r *http.Request) {
 			}
 			args = append(args, "--revision", f.Get("revision"))
 		}
+		if op == "approve" {
+			metered := f.Get("allow-metered")
+			if metered != "" && metered != "yes" {
+				http.Error(w, "invalid metered approval", 400)
+				return
+			}
+			if metered == "yes" {
+				args = append(args, "--allow-metered")
+			}
+		}
 		if op == "merge" {
 			if !candidateRE.MatchString(f.Get("candidate")) {
 				http.Error(w, "verified candidate commit required", 400)

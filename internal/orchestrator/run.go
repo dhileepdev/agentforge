@@ -3,12 +3,14 @@ package orchestrator
 
 import (
 	"agentforge/internal/process"
+	providerplugin "agentforge/internal/provider"
 	"agentforge/internal/store"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
 
 	"os"
 	"os/exec"
@@ -25,6 +27,8 @@ type Run struct {
 	ApprovedRevision                                                                                             string
 	Timeout                                                                                                      int
 	Updated                                                                                                      time.Time
+	ProviderSpec                                                                                                 providerplugin.Descriptor `json:"provider_spec"`
+	MeteredApproved                                                                                              bool                      `json:"metered_approved,omitempty"`
 }
 
 var idPattern = regexp.MustCompile(`^[a-f0-9]{24}$`)
@@ -62,26 +66,28 @@ func load(d string) (Run, error) {
 	}
 	return r, e
 }
-func adapter(provider, prompt string) (string, []string, error) {
-	switch provider {
-	case "codex":
-		return "codex", []string{"exec", "--sandbox", "workspace-write", "--", prompt}, nil
-	case "claude":
-		return "claude", []string{"-p", "--permission-mode", "default", "--", prompt}, nil
-	case "gemini":
-		return "gemini", []string{"--approval-mode", "default", "-p", prompt}, nil
-	case "manual":
-		return "", nil, nil
-	}
-	return "", nil, fmt.Errorf("unknown provider")
-}
 func Plan(root, p, task, provider, role, prompt, check string, timeout int) (Run, error) {
 	return PlanSandbox(root, p, task, provider, role, prompt, check, timeout, "")
 }
 func PlanSandbox(root, p, task, provider, role, prompt, check string, timeout int, sandbox string) (Run, error) {
+	registry, err := providerplugin.DefaultRegistry()
+	if err != nil {
+		return Run{}, err
+	}
+	return PlanSandboxWithRegistry(root, p, task, provider, role, prompt, check, timeout, sandbox, registry)
+}
+
+func PlanSandboxWithRegistry(root, p, task, providerID, role, prompt, check string, timeout int, sandbox string, registry *providerplugin.Registry) (Run, error) {
 	var r Run
-	if sandbox != "" && (provider != "manual" || !regexp.MustCompile(`^[a-zA-Z0-9./:_-]+@sha256:[a-f0-9]{64}$`).MatchString(sandbox)) {
+	if sandbox != "" && (providerID != "manual" || !regexp.MustCompile(`^[a-zA-Z0-9./:_-]+@sha256:[a-f0-9]{64}$`).MatchString(sandbox)) {
 		return r, fmt.Errorf("sandbox requires manual provider and digest-pinned verification image")
+	}
+	if registry == nil {
+		return r, fmt.Errorf("provider registry is required")
+	}
+	_, providerSpec, err := registry.Resolve(providerID)
+	if err != nil {
+		return r, err
 	}
 	var e error
 	p, e = filepath.EvalSymlinks(p)
@@ -103,9 +109,6 @@ func PlanSandbox(root, p, task, provider, role, prompt, check string, timeout in
 	if task == "" || prompt == "" || check == "" || timeout < 1 || timeout > 3600 {
 		return r, fmt.Errorf("task, prompt, check and timeout 1..3600 required")
 	}
-	if _, _, e := adapter(provider, prompt); e != nil {
-		return r, e
-	}
 	if e := clean(p); e != nil {
 		return r, e
 	}
@@ -126,7 +129,7 @@ func PlanSandbox(root, p, task, provider, role, prompt, check string, timeout in
 	if e = os.MkdirAll(d, 0700); e != nil {
 		return r, e
 	}
-	r = Run{ID: id, Project: p, Task: task, Provider: provider, Role: role, Prompt: prompt, Check: check, Base: base, Branch: branch, Worktree: filepath.Join(d, "worktree"), Status: "planned", Timeout: timeout}
+	r = Run{ID: id, Project: p, Task: task, Provider: providerID, Role: role, Prompt: prompt, Check: check, Base: base, Branch: branch, Worktree: filepath.Join(d, "worktree"), Status: "planned", Timeout: timeout, ProviderSpec: providerSpec}
 	r.Sandbox = sandbox
 	r.Policy = policy(r)
 	return r, r.save(d)
@@ -144,6 +147,28 @@ func Execute(ctx context.Context, root, id, op string) error {
 // ExecuteAtRevision applies an operation only to the run revision the caller reviewed.
 // expectedCandidate separately binds merge approval to the exact submitted commit.
 func ExecuteAtRevision(ctx context.Context, root, id, op, expectedRevision, expectedCandidate string) error {
+	return ExecuteAtRevisionWithApproval(ctx, root, id, op, expectedRevision, expectedCandidate, ApprovalOptions{})
+}
+
+func ExecuteAtRevisionWithApproval(ctx context.Context, root, id, op, expectedRevision, expectedCandidate string, approval ApprovalOptions) error {
+	registry, err := providerplugin.DefaultRegistry()
+	if err != nil {
+		return err
+	}
+	return ExecuteAtRevisionWithRegistry(ctx, root, id, op, expectedRevision, expectedCandidate, approval, registry)
+}
+
+type ApprovalOptions struct {
+	AllowMetered bool
+}
+
+func ExecuteAtRevisionWithRegistry(ctx context.Context, root, id, op, expectedRevision, expectedCandidate string, approval ApprovalOptions, registry *providerplugin.Registry) error {
+	if registry == nil {
+		return fmt.Errorf("provider registry is required")
+	}
+	if approval.AllowMetered && op != "approve" {
+		return fmt.Errorf("metered approval is only valid with approve")
+	}
 	if !idPattern.MatchString(id) {
 		return fmt.Errorf("invalid run ID")
 	}
@@ -187,11 +212,12 @@ func ExecuteAtRevision(ctx context.Context, root, id, op, expectedRevision, expe
 	}
 	fail := func(e error) error {
 		r.Status = "failed"
-		r.Error = e.Error()
+		safeErr := redactedExecutionError{message: redactSensitiveText(e.Error()), cause: e}
+		r.Error = safeErr.Error()
 		if se := r.save(d); se != nil {
-			return fmt.Errorf("%v; save: %w", e, se)
+			return fmt.Errorf("%v; save: %w", safeErr, se)
 		}
-		return e
+		return safeErr
 	}
 	if r.Policy != "" && r.Policy != policy(r) && !(op == "approve" && r.Status == "planned") {
 		return fmt.Errorf("approved policy changed")
@@ -201,6 +227,21 @@ func ExecuteAtRevision(ctx context.Context, root, id, op, expectedRevision, expe
 		if e = require("planned"); e != nil {
 			return e
 		}
+		_, spec, resolveErr := registry.Resolve(r.Provider)
+		if resolveErr != nil {
+			return resolveErr
+		}
+		if r.ProviderSpec.ID != "" && r.ProviderSpec != spec {
+			return fmt.Errorf("provider contract changed; replan and review again")
+		}
+		if spec.Capabilities.Metered && !approval.AllowMetered {
+			return fmt.Errorf("provider may incur metered charges; explicit --allow-metered approval required")
+		}
+		if approval.AllowMetered && !spec.Capabilities.Metered {
+			return fmt.Errorf("provider does not require metered approval")
+		}
+		r.ProviderSpec = spec
+		r.MeteredApproved = approval.AllowMetered
 		r.Policy = policy(r)
 		r.ApprovedRevision = r.Policy
 		r.Status = "approved"
@@ -214,6 +255,16 @@ func ExecuteAtRevision(ctx context.Context, root, id, op, expectedRevision, expe
 		}
 		if r.ApprovedRevision != policy(r) {
 			return fmt.Errorf("execution approval is stale; replan and approve again")
+		}
+		plugin, spec, resolveErr := registry.Resolve(r.Provider)
+		if resolveErr != nil {
+			return resolveErr
+		}
+		if r.ProviderSpec != spec {
+			return fmt.Errorf("provider contract changed; replan and approve again")
+		}
+		if spec.Capabilities.Metered && !r.MeteredApproved {
+			return fmt.Errorf("metered provider lacks explicit charge approval")
 		}
 		if e = clean(r.Project); e != nil {
 			return e
@@ -229,19 +280,18 @@ func ExecuteAtRevision(ctx context.Context, root, id, op, expectedRevision, expe
 		if _, e = git(r.Project, "worktree", "add", "-b", "agentforge/"+id, r.Worktree, r.Base); e != nil {
 			return fail(e)
 		}
-		if r.Provider == "manual" {
+		if spec.Mode == providerplugin.ModeManual {
 			r.Status = "manual"
 			return r.save(d)
-		}
-		name, args, e := adapter(r.Provider, r.Prompt)
-		if e != nil {
-			return fail(e)
 		}
 		r.Status = "running"
 		if e = r.save(d); e != nil {
 			return e
 		}
-		if e = runCommand(ctx, d, r.Worktree, "agent.log", r.Timeout, name, args...); e != nil {
+		request := providerplugin.Request{RunID: r.ID, Role: r.Role, Prompt: r.Prompt, Worktree: r.Worktree}
+		if e = runSupervised(ctx, d, "agent.log", r.Timeout, func(pluginCtx context.Context, output io.Writer) error {
+			return plugin.Execute(pluginCtx, request, output)
+		}); e != nil {
 			return fail(e)
 		}
 		r.Status = "review"
@@ -410,6 +460,17 @@ func ExecuteAtRevision(ctx context.Context, root, id, op, expectedRevision, expe
 	return fmt.Errorf("unknown run operation")
 }
 func runCommand(parent context.Context, d, p, logname string, seconds int, name string, args ...string) error {
+	return runSupervised(parent, d, logname, seconds, func(ctx context.Context, output io.Writer) error {
+		c := process.Command(ctx, name, args...)
+		c.Dir = p
+		c.Stdout = output
+		c.Stderr = output
+		c.Stdin = nil
+		return c.Run()
+	})
+}
+
+func runSupervised(parent context.Context, d, logname string, seconds int, execute func(context.Context, io.Writer) error) error {
 	ctx, cancel := context.WithTimeout(parent, time.Duration(seconds)*time.Second)
 	defer cancel()
 	f, e := os.OpenFile(filepath.Join(d, logname), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
@@ -417,11 +478,7 @@ func runCommand(parent context.Context, d, p, logname string, seconds int, name 
 		return e
 	}
 	defer f.Close()
-	c := process.Command(ctx, name, args...)
-	c.Dir = p
 	w := &redactor{out: f}
-	c.Stdout = w
-	c.Stderr = w
 	done := make(chan struct{})
 	defer close(done)
 	go func() {
@@ -441,7 +498,7 @@ func runCommand(parent context.Context, d, p, logname string, seconds int, name 
 			}
 		}
 	}()
-	e = c.Run()
+	e = execute(ctx, w)
 	if se := w.flush(); se != nil {
 		return se
 	}

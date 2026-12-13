@@ -20,7 +20,7 @@ Review changes in this repository and commit new versions. Consumer repositories
 
 ## v0.2.0 Go CLI
 
-Requires Go 1.22+, Git and Bash. The module selects the security-patched Go 1.27.5 toolchain; Go's default toolchain mode downloads it when the installed Go is older. Set `GOTOOLCHAIN=local` only when the local toolchain is already at least 1.27.5. No external application modules are required.
+Requires Go 1.22+, Git and Bash. The module selects the security-patched Go 1.27.5 toolchain; Go's default toolchain mode downloads it when the installed Go is older. Set `GOTOOLCHAIN=local` only when the local toolchain is already at least 1.27.5. Manual workflows need no API keys or hosted runtime services; provider CLIs require their own local installations and authentication.
 
 ```sh
 export AGENTFORGE_HOME="$PWD" # from toolkit root
@@ -97,7 +97,9 @@ agentforge task verify --project demo --id A
 agentforge context reconcile --project demo
 ```
 
-Providers: manual, codex, claude, gemini. CLI flags are provisional and require locally installed/authenticated vendor tools; no live vendor execution was tested. No bypass flags are supplied. Use manual for Cursor or incompatible versions. Agent output is not trusted as verification. A human must commit the candidate in the worktree before submission. Merge is fast-forward only to the original clean branch at the original base. No automatic push. Reverify the structured task on the target after merge; other task evidence may become stale.
+Providers: manual, codex, claude, gemini. CLI flags require locally installed/authenticated vendor tools; no live vendor execution was tested. Inspect the provider descriptor in `run show` or `run capabilities`; it declares network, metered-use, host-credential and worktree effects. Approval for a provider marked `metered` requires `agentforge run approve --id ID --yes --revision REVISION --allow-metered`; the dashboard asks for the same explicit charge approval. No bypass flags are supplied. Use manual for Cursor or incompatible versions. Agent output is not trusted as verification. A human must commit the candidate in the worktree before submission. Merge is fast-forward only to the original clean branch at the original base. No automatic push. Reverify the structured task on the target after merge; other task evidence may become stale.
+
+Provider implementations use the `internal/provider.Plugin` contract and are registered explicitly in code. The contract supports CLI, API and local execution modes; only manual and existing CLI providers are currently registered. API/local providers are not downloaded or discovered at runtime. Plugins run in-process with AgentForge privileges and must honor context deadlines and write output through the supervisor; their declared capabilities are reviewed metadata, not a sandbox.
 
 `run list`, `run show --id ID`, `run cancel --id ID` (active subprocess), `run recover --id ID` (interrupted state, marks failed and requires manual inspection). Runs and logs are under `$AGENTFORGE_CONFIG_DIR/runs` or `~/.config/agentforge/runs`. Worktrees are retained for review; remove manually with `git worktree remove PATH` only after preserving changes. Never delete active lock files. Cancellation uses Unix process groups, not a security sandbox; escaped descendants are not guaranteed to stop. Manual work has no enforced timeout. Logs may contain secrets; restrict access and delete according to local policy. Do not use unattended execution. Concurrent external Git writers, malicious repository hooks, ignored files, modified verification scripts, and direct edits to state are not prevented. No automatic scheduler or parallel task reservation is implemented.
 
@@ -140,3 +142,9 @@ On upgrade, planned runs can be reviewed and approved again. Approved runs witho
 
 ### Durable dashboard operations (development/v0.5.1)
 Each dashboard action is written to `$AGENTFORGE_CONFIG_DIR/dashboard/operations/` before its CLI process starts, then finalized with a redacted, bounded result. Recent operations remain visible after restart. On restart, a still-running record with no live operation lock is marked interrupted; AgentForge does not retry it. Inspect the run and use its existing Recover action when needed. SIGINT/SIGTERM cancels active process groups and records the result. An abrupt kill can leave a child process running, so inspect both the journal and run state before retrying. Journal files are local, retained indefinitely, and are not tamper-proof.
+
+### Provider plugin contract and supervised execution (AF-007)
+
+Each planned run stores the provider ID, implementation version, mode and declared effects. These fields are included in the canonical approval policy; a descriptor change invalidates approval and requires replanning. A provider starts only after the ordinary explicit approve/start transitions. Providers marked metered additionally require `--allow-metered`; the dashboard's approval prompt calls out possible charges. `run capabilities` reports the declared effects and CLI executable presence only; it does not test authentication or provider health.
+
+The plugin contract supports CLI, API and local providers, but the default registry currently contains only manual, Codex CLI, Claude CLI and Gemini CLI. New implementations must be explicitly registered in application code. Runtime discovery, plugin downloads, live API integrations, paid calls and unattended execution are not enabled. Plugins execute in-process and therefore remain trusted code; capability declarations do not enforce OS-level isolation. Existing planned runs can be approved with the current descriptor. Older approved or verified runs whose policy omits the provider descriptor cannot continue through start or merge; abandon and replan them.

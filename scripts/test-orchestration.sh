@@ -34,3 +34,13 @@ candidate=$(printf '%s\n' "$verified" | sed -n 's/^[[:space:]]*"Candidate": "\([
 test -f "$p/feature"
 "$af" run list | grep merged
 "$af" task verify --project demo --id A
+"$af" task add --project demo --id B --title Metered --check true
+git -C "$p" add .project/tasks.json .project/evidence; git -C "$p" commit -qm "record verified task and metered task"
+test -z "$(git -C "$p" status --porcelain --untracked-files=all)"
+metered_id=$("$af" run plan --project demo --task B --provider codex --prompt 'metered provider approval test')
+metered_planned=$("$af" run show --id "$metered_id")
+metered_revision=$(printf '%s\n' "$metered_planned" | sed -n 's/^[[:space:]]*"Revision": "\([a-f0-9]*\)".*/\1/p')
+if "$af" run approve --id "$metered_id" --yes --revision "$metered_revision"; then exit 1; fi
+if "$af" run start --id "$metered_id" --allow-metered; then exit 1; fi
+"$af" run approve --id "$metered_id" --yes --revision "$metered_revision" --allow-metered
+"$af" run show --id "$metered_id" | grep '"metered_approved": true'

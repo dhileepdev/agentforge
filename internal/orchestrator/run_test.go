@@ -1,8 +1,12 @@
 package orchestrator
 
 import (
+	"agentforge/internal/provider"
 	"context"
+	"errors"
+	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -11,13 +15,17 @@ import (
 )
 
 func TestAdapters(t *testing.T) {
-	for _, p := range []string{"codex", "claude", "gemini", "manual"} {
-		if _, _, e := adapter(p, "hello"); e != nil {
-			t.Fatal(e)
+	registry, err := provider.DefaultRegistry()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"codex", "claude", "gemini", "manual"} {
+		if _, _, err := registry.Resolve(id); err != nil {
+			t.Fatal(err)
 		}
 	}
-	if _, _, e := adapter("bad", "x"); e == nil {
-		t.Fatal("unknown accepted")
+	if _, _, err := registry.Resolve("bad"); err == nil {
+		t.Fatal("unknown provider accepted")
 	}
 }
 func TestTimeout(t *testing.T) {
@@ -76,6 +84,45 @@ func TestRedaction(t *testing.T) {
 		t.Fatalf("unexpected %q", b)
 	}
 }
+
+func TestRedactorConcurrentProviderOutput(t *testing.T) {
+	file, err := os.CreateTemp(t.TempDir(), "provider-output")
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := &redactor{out: file}
+	const workers, linesPerWorker = 8, 100
+	var wg sync.WaitGroup
+	for i := 0; i < workers; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for line := 0; line < linesPerWorker; line++ {
+				if _, err := w.Write([]byte("token=concurrent-secret\n")); err != nil {
+					t.Errorf("Write: %v", err)
+					return
+				}
+			}
+		}()
+	}
+	wg.Wait()
+	if err := w.flush(); err != nil {
+		t.Fatal(err)
+	}
+	if err := file.Close(); err != nil {
+		t.Fatal(err)
+	}
+	result, err := os.ReadFile(file.Name())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := strings.Count(string(result), "[REDACTED]"), workers*linesPerWorker; got != want {
+		t.Fatalf("redacted line count = %d, want %d", got, want)
+	}
+	if strings.Contains(string(result), "concurrent-secret") {
+		t.Fatal("concurrent provider output leaked a secret")
+	}
+}
 func TestReservation(t *testing.T) {
 	d := t.TempDir()
 	id := "123456789012345678901234"
@@ -115,6 +162,18 @@ func TestRevisionFingerprintBindsRecordRevision(t *testing.T) {
 	if first == RevisionFingerprint(r) {
 		t.Fatal("status change did not change revision")
 	}
+	r.Status = "planned"
+	r.ProviderSpec = provider.Descriptor{ID: "api", Version: "1.0.0", Mode: provider.ModeAPI, Capabilities: provider.Capabilities{Network: true, WorktreeWrite: true}}
+	withProvider := RevisionFingerprint(r)
+	r.ProviderSpec.Version = "1.0.1"
+	if withProvider == RevisionFingerprint(r) {
+		t.Fatal("provider contract change did not change revision")
+	}
+	r.ProviderSpec.Version = "1.0.0"
+	r.MeteredApproved = true
+	if withProvider == RevisionFingerprint(r) {
+		t.Fatal("metered-use grant did not change revision")
+	}
 }
 
 func TestExecutionApprovalRejectsStaleRevisionAndPlan(t *testing.T) {
@@ -124,7 +183,15 @@ func TestExecutionApprovalRejectsStaleRevisionAndPlan(t *testing.T) {
 	if err := os.Mkdir(dir, 0700); err != nil {
 		t.Fatal(err)
 	}
-	r := Run{ID: id, Project: "/project", Task: "A", Prompt: "approved prompt", Check: "true", Base: "base", Branch: "main", Worktree: filepath.Join(dir, "worktree"), Status: "planned", Timeout: 30}
+	registry, err := provider.DefaultRegistry()
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, spec, err := registry.Resolve("manual")
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := Run{ID: id, Project: "/project", Task: "A", Provider: "manual", ProviderSpec: spec, Prompt: "approved prompt", Check: "true", Base: "base", Branch: "main", Worktree: filepath.Join(dir, "worktree"), Status: "planned", Timeout: 30}
 	r.Policy = policy(r)
 	if err := r.save(dir); err != nil {
 		t.Fatal(err)
@@ -133,7 +200,7 @@ func TestExecutionApprovalRejectsStaleRevisionAndPlan(t *testing.T) {
 	if err := ExecuteAtRevision(context.Background(), root, id, "approve", stale, ""); err == nil || !strings.Contains(err.Error(), "stale run revision") {
 		t.Fatalf("stale execution approval accepted: %v", err)
 	}
-	r, err := Show(root, id)
+	r, err = Show(root, id)
 	if err != nil || r.Status != "planned" {
 		t.Fatalf("stale approval changed run: status=%q err=%v", r.Status, err)
 	}
@@ -164,7 +231,15 @@ func TestConcurrentApprovalAcceptsOnlyReviewedRevisionOnce(t *testing.T) {
 	if err := os.Mkdir(dir, 0700); err != nil {
 		t.Fatal(err)
 	}
-	r := Run{ID: id, Project: "/project", Task: "A", Prompt: "plan", Check: "true", Base: "base", Branch: "main", Worktree: filepath.Join(dir, "worktree"), Status: "planned", Timeout: 30}
+	registry, err := provider.DefaultRegistry()
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, spec, err := registry.Resolve("manual")
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := Run{ID: id, Project: "/project", Task: "A", Provider: "manual", ProviderSpec: spec, Prompt: "plan", Check: "true", Base: "base", Branch: "main", Worktree: filepath.Join(dir, "worktree"), Status: "planned", Timeout: 30}
 	r.Policy = policy(r)
 	if err := r.save(dir); err != nil {
 		t.Fatal(err)
@@ -199,6 +274,35 @@ func TestConcurrentApprovalAcceptsOnlyReviewedRevisionOnce(t *testing.T) {
 	}
 }
 
+func TestMeteredApprovalCannotBeGrantedToManualProvider(t *testing.T) {
+	root := t.TempDir()
+	id := "0123456789abcdef01234567"
+	dir := filepath.Join(root, id)
+	if err := os.Mkdir(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	registry, err := provider.DefaultRegistry()
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, spec, err := registry.Resolve("manual")
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := Run{ID: id, Provider: "manual", ProviderSpec: spec, Project: "/project", Task: "A", Prompt: "plan", Check: "true", Base: "base", Branch: "main", Worktree: filepath.Join(dir, "worktree"), Status: "planned", Timeout: 30}
+	r.Policy = policy(r)
+	if err := r.save(dir); err != nil {
+		t.Fatal(err)
+	}
+	if err := ExecuteAtRevisionWithRegistry(context.Background(), root, id, "approve", RevisionFingerprint(r), "", ApprovalOptions{AllowMetered: true}, registry); err == nil || !strings.Contains(err.Error(), "does not require metered approval") {
+		t.Fatalf("manual provider accepted metered grant: %v", err)
+	}
+	current, err := Show(root, id)
+	if err != nil || current.Status != "planned" || current.MeteredApproved {
+		t.Fatalf("unexpected state after invalid grant: status=%q grant=%t err=%v", current.Status, current.MeteredApproved, err)
+	}
+}
+
 func TestMergeApprovalBindsCandidateCommit(t *testing.T) {
 	root := t.TempDir()
 	id := "abcdefabcdefabcdefabcdef"
@@ -223,5 +327,150 @@ func TestMergeApprovalBindsCandidateCommit(t *testing.T) {
 	}
 	if err := ExecuteAtRevision(context.Background(), root, id, "merge", RevisionFingerprint(r), strings.Repeat("a", 40)); err == nil || !strings.Contains(err.Error(), "candidate commit changed") {
 		t.Fatalf("stale candidate approval accepted: %v", err)
+	}
+}
+
+type supervisedTestPlugin struct {
+	spec    provider.Descriptor
+	calls   int
+	request provider.Request
+	failure error
+}
+
+func (p *supervisedTestPlugin) Descriptor() provider.Descriptor { return p.spec }
+func (p *supervisedTestPlugin) Execute(ctx context.Context, request provider.Request, output io.Writer) error {
+	p.calls++
+	p.request = request
+	if _, ok := ctx.Deadline(); !ok {
+		return errors.New("supervisor did not set a deadline")
+	}
+	_, err := io.WriteString(output, "token=supervised-test-secret\n")
+	if err != nil {
+		return err
+	}
+	return p.failure
+}
+
+func TestProviderWorkflowRequiresMeteredApprovalAndRunsUnderSupervisor(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "runs")
+	if err := os.MkdirAll(root, 0700); err != nil {
+		t.Fatal(err)
+	}
+	project := newGitTestRepository(t)
+
+	plugin := &supervisedTestPlugin{spec: provider.Descriptor{
+		ID: "fake-api", Version: "1.2.3", Mode: provider.ModeAPI,
+		Capabilities: provider.Capabilities{Network: true, Metered: true, HostCredentials: true, WorktreeRead: true, WorktreeWrite: true},
+	}}
+	registry, err := provider.NewRegistry(plugin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	planned, err := PlanSandboxWithRegistry(root, project, "TASK-1", "fake-api", "backend-engineer", "approved prompt", "true", 5, "", registry)
+	if err != nil {
+		t.Fatal(err)
+	}
+	planRevision := RevisionFingerprint(planned)
+	err = ExecuteAtRevisionWithRegistry(context.Background(), root, planned.ID, "approve", planRevision, "", ApprovalOptions{}, registry)
+	if err == nil || !strings.Contains(err.Error(), "explicit --allow-metered approval required") {
+		t.Fatalf("metered provider approval error = %v", err)
+	}
+	unchanged, err := Show(root, planned.ID)
+	if err != nil || unchanged.Status != "planned" || plugin.calls != 0 {
+		t.Fatalf("unapproved provider changed run: status=%q calls=%d err=%v", unchanged.Status, plugin.calls, err)
+	}
+	if err := ExecuteAtRevisionWithRegistry(context.Background(), root, planned.ID, "approve", planRevision, "", ApprovalOptions{AllowMetered: true}, registry); err != nil {
+		t.Fatal(err)
+	}
+	approved, err := Show(root, planned.ID)
+	if err != nil || !approved.MeteredApproved || approved.ProviderSpec != plugin.spec {
+		t.Fatalf("metered grant not persisted: %+v err=%v", approved, err)
+	}
+	if err := ExecuteAtRevisionWithRegistry(context.Background(), root, planned.ID, "start", RevisionFingerprint(approved), "", ApprovalOptions{}, registry); err != nil {
+		t.Fatal(err)
+	}
+	completed, err := Show(root, planned.ID)
+	if err != nil || completed.Status != "review" || plugin.calls != 1 {
+		t.Fatalf("supervised provider run status=%q calls=%d err=%v", completed.Status, plugin.calls, err)
+	}
+	if plugin.request.Prompt != "approved prompt" || plugin.request.Worktree != completed.Worktree {
+		t.Fatalf("provider received unexpected request: %+v", plugin.request)
+	}
+	log, err := os.ReadFile(filepath.Join(root, planned.ID, "agent.log"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(log), "supervised-test-secret") || !strings.Contains(string(log), "[REDACTED]") {
+		t.Fatalf("provider output was not redacted: %q", log)
+	}
+}
+
+func TestProviderFailureIsRecordedAndNotRetried(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "runs")
+	if err := os.MkdirAll(root, 0700); err != nil {
+		t.Fatal(err)
+	}
+	project := newGitTestRepository(t)
+	failure := errors.New("provider failed token=supervised-test-secret")
+	plugin := &supervisedTestPlugin{spec: provider.Descriptor{
+		ID: "local-failure", Version: "1.0.0", Mode: provider.ModeLocal,
+		Capabilities: provider.Capabilities{WorktreeRead: true, WorktreeWrite: true},
+	}, failure: failure}
+	registry, err := provider.NewRegistry(plugin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	planned, err := PlanSandboxWithRegistry(root, project, "TASK-FAIL", "local-failure", "backend-engineer", "approved prompt", "true", 5, "", registry)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ExecuteAtRevisionWithRegistry(context.Background(), root, planned.ID, "approve", RevisionFingerprint(planned), "", ApprovalOptions{}, registry); err != nil {
+		t.Fatal(err)
+	}
+	approved, err := Show(root, planned.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = ExecuteAtRevisionWithRegistry(context.Background(), root, planned.ID, "start", RevisionFingerprint(approved), "", ApprovalOptions{}, registry)
+	if !errors.Is(err, failure) {
+		t.Fatalf("provider error = %v, want %v", err, failure)
+	}
+	if strings.Contains(err.Error(), "supervised-test-secret") || !strings.Contains(err.Error(), "[REDACTED]") {
+		t.Fatalf("provider error leaked secret: %v", err)
+	}
+	failed, err := Show(root, planned.ID)
+	if err != nil || failed.Status != "failed" || strings.Contains(failed.Error, "supervised-test-secret") || !strings.Contains(failed.Error, "[REDACTED]") {
+		t.Fatalf("provider failure not journaled: status=%q error=%q err=%v", failed.Status, failed.Error, err)
+	}
+	if err := ExecuteAtRevisionWithRegistry(context.Background(), root, planned.ID, "start", RevisionFingerprint(failed), "", ApprovalOptions{}, registry); err == nil {
+		t.Fatal("failed provider run retried automatically")
+	}
+	if plugin.calls != 1 {
+		t.Fatalf("plugin execution count = %d, want one", plugin.calls)
+	}
+}
+
+func newGitTestRepository(t *testing.T) string {
+	t.Helper()
+	project := filepath.Join(t.TempDir(), "project")
+	if err := os.MkdirAll(project, 0755); err != nil {
+		t.Fatal(err)
+	}
+	runGit(t, project, "init", "-b", "main")
+	runGit(t, project, "config", "user.name", "AgentForge Test")
+	runGit(t, project, "config", "user.email", "agentforge-test@example.invalid")
+	if err := os.WriteFile(filepath.Join(project, "README.md"), []byte("base\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	runGit(t, project, "add", "README.md")
+	runGit(t, project, "commit", "-m", "baseline")
+	return project
+}
+
+func runGit(t *testing.T, dir string, args ...string) {
+	t.Helper()
+	cmd := exec.Command("git", append([]string{"-C", dir}, args...)...)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("git %v: %s: %v", args, out, err)
 	}
 }
