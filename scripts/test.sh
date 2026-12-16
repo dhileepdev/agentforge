@@ -2,6 +2,7 @@
 set -euo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"
 tmp="$(mktemp -d)"; trap 'rm -rf "$tmp"' EXIT
+expected_skill_count="$(find "$root/skills" -name SKILL.md | wc -l | tr -d '[:space:]')"
 for f in "$root"/scripts/*.sh; do bash -n "$f"; done
 bash "$root/scripts/test-install-release.sh"
 formula_checksums="$tmp/formula-checksums.txt"
@@ -29,7 +30,11 @@ for b in cli-tool ai-agent web-app automation developer-platform infrastructure;
  after="$(wc -c < "$p/GEMINI.md")"
  [[ "$before" == "$after" ]]
  "$root/scripts/validate-context.sh" "$p" >/dev/null
- [[ $(find "$p/.agents/skills" -name SKILL.md | wc -l | tr -d ' ') == 9 ]]
+ actual_skill_count="$(find "$p/.agents/skills" -name SKILL.md | wc -l | tr -d '[:space:]')"
+ if [[ "$actual_skill_count" != "$expected_skill_count" ]]; then
+  echo "unexpected installed skill count for $b: got $actual_skill_count, want $expected_skill_count" >&2
+  exit 1
+ fi
  [[ -f "$p/.agents/skills/agent-planner/SKILL.md" ]]
  [[ -f "$p/.claude/skills/agent-planner/SKILL.md" ]]
  [[ -f "$p/.cursor/skills/agent-planner/SKILL.md" ]]
