@@ -1,5 +1,7 @@
 # AgentForge
 
+<p align="center"><img src="internal/dashboard/brand-mark.svg" width="96" height="96" alt="AgentForge mark"></p>
+
 **Make your repository ready for AI coding agents.**
 
 AgentForge adds project instructions, reusable skills, and a focused plan for Codex, Claude, Cursor, Gemini, and OpenCode. The files live in your repository, where your team can review them with Git.
@@ -57,7 +59,11 @@ bash scripts/install.sh
 
 ## Get started
 
-Initialize a project, then review the generated files:
+<table>
+<tr><td><img src="internal/dashboard/brand-mark.svg" width="56" height="56" alt=""></td><td><strong>Initialize a project, then review what your coding assistant will follow.</strong><br>AgentForge adds project instructions and skills locally. Planning stays reviewable: inspect the generated plan and prompts before implementation.</td></tr>
+</table>
+
+Initialize and validate a project:
 
 ```sh
 agentforge init --blueprint ai-agent ~/Projects/my-agent
@@ -78,6 +84,7 @@ AgentForge provides workflow guardrails; it does not force a model to obey instr
 ## Documentation
 
 - [Project instructions and agent planning](docs/releases/positioning-and-distribution.md)
+- [Brand mark and design usage](docs/branding.md)
 - [v0.5.1 release acceptance](docs/releases/v0.5.1.md)
 - [Architecture decisions](docs/decisions/)
 - [Security guidance](standards/SECURITY.md)
