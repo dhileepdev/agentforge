@@ -28,8 +28,12 @@ func TestFindToolkitHomeFromReleaseArchive(t *testing.T) {
 	if err != nil {
 		t.Fatalf("findToolkitHome() error = %v", err)
 	}
-	if got != root {
-		t.Fatalf("findToolkitHome() = %q, want %q", got, root)
+	want, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != want {
+		t.Fatalf("findToolkitHome() = %q, want %q", got, want)
 	}
 }
 
@@ -49,8 +53,12 @@ func TestFindToolkitHomeFromHomebrewFormula(t *testing.T) {
 	if err != nil {
 		t.Fatalf("findToolkitHome() error = %v", err)
 	}
-	if got != resources {
-		t.Fatalf("findToolkitHome() = %q, want %q", got, resources)
+	want, err := filepath.EvalSymlinks(resources)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != want {
+		t.Fatalf("findToolkitHome() = %q, want %q", got, want)
 	}
 }
 

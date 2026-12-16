@@ -220,6 +220,21 @@ func TestFingerprintRejectsSymlinkedInstruction(t *testing.T) {
 	}
 }
 
+func TestFingerprintAllowsSymlinkedAncestorOfProjectRoot(t *testing.T) {
+	root := validProject(t)
+	aliasParent := filepath.Join(t.TempDir(), "project-parent")
+	if err := os.Symlink(filepath.Dir(root), aliasParent); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	aliasedRoot := filepath.Join(aliasParent, filepath.Base(root))
+	if err := ValidateProject(aliasedRoot); err != nil {
+		t.Fatalf("ValidateProject rejected a symlink above the project root: %v", err)
+	}
+	if _, err := Fingerprint(aliasedRoot); err != nil {
+		t.Fatalf("Fingerprint rejected a symlink above the project root: %v", err)
+	}
+}
+
 func validProject(t *testing.T) string {
 	t.Helper()
 	root := t.TempDir()

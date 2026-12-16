@@ -66,7 +66,7 @@ func ValidateProject(project string) error {
 		return err
 	}
 	path := filepath.Join(project, ".agentforge", "PROJECT_GUARDRAILS.md")
-	if err := regularFile(path); err != nil {
+	if err := regularProjectFile(project, ".agentforge/PROJECT_GUARDRAILS.md"); err != nil {
 		return fmt.Errorf("guardrail policy: %w", err)
 	}
 	actual, err := os.ReadFile(path)
@@ -82,7 +82,7 @@ func ValidateProject(project string) error {
 	}
 	for _, name := range entrypoints {
 		path := filepath.Join(project, filepath.FromSlash(name))
-		if err := regularFile(path); err != nil {
+		if err := regularProjectFile(project, name); err != nil {
 			return fmt.Errorf("assistant instruction %s: %w", name, err)
 		}
 		contents, err := os.ReadFile(path)
@@ -137,7 +137,7 @@ func Fingerprint(project string) (string, error) {
 	var total int64
 	for _, name := range files {
 		path := filepath.Join(project, filepath.FromSlash(name))
-		if err := regularFile(path); err != nil {
+		if err := regularProjectFile(project, name); err != nil {
 			return "", fmt.Errorf("instruction %s: %w", name, err)
 		}
 		data, err := os.ReadFile(path)
@@ -307,32 +307,6 @@ func isAssistantInstruction(path string) bool {
 		return strings.EqualFold(filepath.Ext(path), ".md")
 	}
 	return (strings.HasPrefix(path, ".cursor/rules/") || strings.Contains(path, "/.cursor/rules/")) && strings.EqualFold(filepath.Ext(path), ".mdc")
-}
-
-func regularFile(path string) error {
-	info, err := os.Lstat(path)
-	if err != nil {
-		return err
-	}
-	if !info.Mode().IsRegular() {
-		return errors.New("must be a regular file, not a symlink or special file")
-	}
-	abs, err := filepath.Abs(path)
-	if err != nil {
-		return err
-	}
-	resolved, err := filepath.EvalSymlinks(path)
-	if err != nil {
-		return err
-	}
-	resolvedAbs, err := filepath.Abs(resolved)
-	if err != nil {
-		return err
-	}
-	if filepath.Clean(resolvedAbs) != filepath.Clean(abs) {
-		return errors.New("path traverses a symlink")
-	}
-	return nil
 }
 
 func hasManagedBlock(contents, block []byte) bool {
