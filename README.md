@@ -80,7 +80,7 @@ AgentForge provides workflow guardrails; it does not force a model to obey instr
 - [Project instructions and agent planning](docs/releases/positioning-and-distribution.md)
 - [v0.5.1 release acceptance](docs/releases/v0.5.1.md)
 - [Architecture decisions](docs/decisions/)
-- [Security register](.project/SECURITY_REGISTER.md)
+- [Security guidance](standards/SECURITY.md)
 - [Contributing and development guidance](AGENTS.md)
 
 ## Development
