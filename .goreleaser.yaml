@@ -1,0 +1,42 @@
+version: 2
+project_name: agentforge
+
+builds:
+  - id: agentforge
+    main: ./cmd/agentforge
+    binary: agentforge
+    env:
+      - CGO_ENABLED=0
+    goos:
+      - darwin
+      - linux
+    goarch:
+      - amd64
+      - arm64
+    flags:
+      - -trimpath
+    ldflags:
+      - -s -w -X agentforge/internal/cli.version={{ .Version }}
+    mod_timestamp: '{{ .CommitTimestamp }}'
+
+archives:
+  - id: default
+    formats:
+      - tar.gz
+    name_template: '{{ .ProjectName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}'
+    files:
+      - AGENTS.md
+      - adapters/**/*
+      - internal/guardrails/*.md
+      - prompts/*
+      - scripts/*.sh
+      - skills/**/*
+      - standards/*
+      - templates/**/*
+
+checksum:
+  name_template: checksums.txt
+  algorithm: sha256
+
+changelog:
+  disable: true
