@@ -58,7 +58,10 @@ export PATH="$mockbin:$PATH"
 home="$tmp/home"
 HOME="$home" bash "$root/scripts/install-release.sh" --version latest >/dev/null
 actual="$(env -u AGENTFORGE_HOME HOME="$home" "$home/.local/bin/agentforge" version)"
-[[ "$actual" == 0.5.2 ]]
+if [[ "$actual" != 0.5.2 ]]; then
+  printf 'FAIL: installed launcher reported version <%s>, want <0.5.2>\\n' "$actual" >&2
+  exit 1
+fi
 [[ -s "$home/.local/share/agentforge/versions/v0.5.2/internal/guardrails/PROJECT_GUARDRAILS.md" ]]
 
 export FIXTURE_TAG=v0.5.3 FIXTURE_BINARY_VERSION=0.5.3
