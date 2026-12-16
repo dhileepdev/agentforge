@@ -60,7 +60,10 @@ func Run(home, p, op string) error {
 		if e != nil {
 			return e
 		}
-		for _, base := range []string{".agents", ".claude", ".cursor", ".gemini"} {
+		for _, base := range []string{".agents", ".claude", ".cursor", ".gemini", ".opencode"} {
+			if e = ensureSkillDestination(p, filepath.Join(base, "skills", entry.Name(), "SKILL.md"), op == "upgrade"); e != nil {
+				return e
+			}
 			rel := filepath.Join(base, "skills", entry.Name(), "SKILL.md")
 			dst := filepath.Join(p, rel)
 			b, e := os.ReadFile(dst)
@@ -94,9 +97,6 @@ func Run(home, p, op string) error {
 			}
 			if op == "upgrade" && (missing || same || clean) {
 				if !same {
-					if e = os.MkdirAll(filepath.Dir(dst), 0755); e != nil {
-						return e
-					}
 					if e = store.Write(dst, src); e != nil {
 						return e
 					}
@@ -111,6 +111,45 @@ func Run(home, p, op string) error {
 				}
 			}
 		}
+	}
+	return nil
+}
+
+func ensureSkillDestination(project, rel string, create bool) error {
+	parts := strings.Split(filepath.Clean(rel), string(filepath.Separator))
+	if len(parts) < 2 || filepath.IsAbs(rel) || parts[0] == ".." {
+		return fmt.Errorf("invalid skill destination %q", rel)
+	}
+	current := project
+	for _, part := range parts[:len(parts)-1] {
+		current = filepath.Join(current, part)
+		info, err := os.Lstat(current)
+		if os.IsNotExist(err) {
+			if !create {
+				return nil
+			}
+			if err = os.Mkdir(current, 0755); err != nil && !os.IsExist(err) {
+				return err
+			}
+			info, err = os.Lstat(current)
+		}
+		if err != nil {
+			return err
+		}
+		if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
+			return fmt.Errorf("unsafe skill destination directory: %s", current)
+		}
+	}
+	destination := filepath.Join(project, rel)
+	info, err := os.Lstat(destination)
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
+		return fmt.Errorf("unsafe skill destination file: %s", destination)
 	}
 	return nil
 }

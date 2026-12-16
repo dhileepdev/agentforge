@@ -48,10 +48,37 @@ func TestUpgradeBaseline(t *testing.T) {
 	if e := Run(h, p, "upgrade"); e != nil {
 		t.Fatal(e)
 	}
-	for path, want := range map[string]string{custom: "custom", filepath.Join(p, ".agents/skills/a/SKILL.md"): "new"} {
+	for path, want := range map[string]string{
+		custom: "custom",
+		filepath.Join(p, ".agents/skills/a/SKILL.md"):   "new",
+		filepath.Join(p, ".opencode/skills/a/SKILL.md"): "new",
+	} {
 		b, e := os.ReadFile(path)
 		if e != nil || string(b) != want {
 			t.Fatalf("%s: %s %v", path, b, e)
 		}
+	}
+}
+
+func TestUpgradeRejectsSymlinkedSkillDirectory(t *testing.T) {
+	h, p, outside := t.TempDir(), t.TempDir(), t.TempDir()
+	src := filepath.Join(h, "skills", "a", "SKILL.md")
+	if err := os.MkdirAll(filepath.Dir(src), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(h, "VERSION"), []byte("1"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(src, []byte("skill"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(p, ".opencode")); err != nil {
+		t.Fatal(err)
+	}
+	if err := Run(h, p, "upgrade"); err == nil {
+		t.Fatal("upgrade accepted symlinked OpenCode skill directory")
+	}
+	if _, err := os.Stat(filepath.Join(outside, "skills", "a", "SKILL.md")); !os.IsNotExist(err) {
+		t.Fatalf("skill was written outside the project: %v", err)
 	}
 }

@@ -23,7 +23,7 @@ import (
 	"time"
 )
 
-const version = "0.5.1"
+var version = "0.5.1"
 
 type Project struct {
 	Path      string `json:"path"`
@@ -100,6 +100,14 @@ func projectPath(p string) (string, error) {
 	}
 	return filepath.EvalSymlinks(a)
 }
+func sameProjectPath(a, b string) bool {
+	left, err := projectPath(a)
+	if err != nil {
+		return false
+	}
+	right, err := projectPath(b)
+	return err == nil && left == right
+}
 func register(name, p, b string) error {
 	if name == "" || strings.ContainsAny(name, "/\\\n\r") {
 		return errors.New("invalid project name")
@@ -153,11 +161,37 @@ func resolve(s string) (string, error) {
 	return projectPath(s)
 }
 func home() (string, error) {
-	h := os.Getenv("AGENTFORGE_HOME")
-	if h == "" {
-		return "", errors.New("set AGENTFORGE_HOME to the toolkit repository")
+	if h := os.Getenv("AGENTFORGE_HOME"); h != "" {
+		return filepath.Abs(h)
 	}
-	return filepath.Abs(h)
+	if executable, err := os.Executable(); err == nil {
+		if h, err := findToolkitHome(executable); err == nil {
+			return h, nil
+		}
+	}
+	return "", errors.New("set AGENTFORGE_HOME to the toolkit directory, or install the complete AgentForge release archive")
+}
+
+func findToolkitHome(executable string) (string, error) {
+	resolved, err := filepath.EvalSymlinks(executable)
+	if err != nil {
+		return "", err
+	}
+	executableDir := filepath.Dir(resolved)
+	for _, root := range []string{executableDir, filepath.Clean(filepath.Join(executableDir, "..", "share", "agentforge"))} {
+		complete := true
+		for _, required := range []string{"scripts/bootstrap.sh", "scripts/sync-skills.sh", "internal/guardrails/PROJECT_GUARDRAILS.md"} {
+			info, err := os.Stat(filepath.Join(root, required))
+			if err != nil || !info.Mode().IsRegular() {
+				complete = false
+				break
+			}
+		}
+		if complete {
+			return root, nil
+		}
+	}
+	return "", errors.New("release resources are missing")
 }
 func script(name string, args ...string) error {
 	h, e := home()
@@ -364,8 +398,7 @@ func Run(args []string) error {
 				return e
 			}
 			if old, ok := r[*name]; ok {
-				abs, e := filepath.Abs(p)
-				if e != nil || old.Path != abs {
+				if !sameProjectPath(old.Path, p) {
 					return errors.New("registry name conflict")
 				}
 			}

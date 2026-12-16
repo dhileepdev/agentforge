@@ -31,12 +31,24 @@ var entrypoints = []string{
 	"CLAUDE.md",
 	"GEMINI.md",
 	".cursor/rules/agentforge.mdc",
+	".opencode/AGENTS.md",
+	".opencode/skills/agentforge-guardrails/SKILL.md",
 }
 
 var required = []string{
 	"AGENTS.md", ".agentforge/AGENTS.md", ".agentforge/PROJECT_GUARDRAILS.md",
 	".project/CONTEXT.md", ".project/STATE.md", ".project/TASKS.md", ".project/HANDOFF.md", ".project/SECURITY_REGISTER.md",
-	"CLAUDE.md", "GEMINI.md", ".cursor/rules/agentforge.mdc",
+	"CLAUDE.md", "GEMINI.md", ".cursor/rules/agentforge.mdc", ".opencode/AGENTS.md",
+	".opencode/skills/agentforge-guardrails/SKILL.md",
+	"docs/IDEA.md", "docs/PRD.md", "docs/AGENT_PLAN.md",
+}
+
+var requiredSkills = []string{
+	".agents/skills/agent-planner/SKILL.md",
+	".claude/skills/agent-planner/SKILL.md",
+	".cursor/skills/agent-planner/SKILL.md",
+	".gemini/skills/agent-planner/SKILL.md",
+	".opencode/skills/agent-planner/SKILL.md",
 }
 
 // Baseline returns the canonical policy bytes compiled into AgentForge.
@@ -83,7 +95,7 @@ func ValidateProject(project string) error {
 	}
 	for _, name := range required[3:] {
 		path := filepath.Join(project, filepath.FromSlash(name))
-		if err := regularFile(path); err != nil {
+		if err := regularProjectFile(project, name); err != nil {
 			return fmt.Errorf("required project context %s: %w", name, err)
 		}
 		contents, err := os.ReadFile(path)
@@ -92,6 +104,19 @@ func ValidateProject(project string) error {
 		}
 		if strings.TrimSpace(string(contents)) == "" {
 			return fmt.Errorf("required project context %s is empty", name)
+		}
+	}
+	for _, name := range requiredSkills {
+		path := filepath.Join(project, filepath.FromSlash(name))
+		if err := regularProjectFile(project, name); err != nil {
+			return fmt.Errorf("required project skill %s: %w", name, err)
+		}
+		contents, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		if strings.TrimSpace(string(contents)) == "" {
+			return fmt.Errorf("required project skill %s is empty", name)
 		}
 	}
 	return nil
@@ -142,9 +167,13 @@ func instructionFiles(project string) ([]string, error) {
 	for _, name := range required {
 		add(name)
 	}
+	for _, name := range requiredSkills {
+		add(name)
+	}
 	for _, dir := range []string{
 		"docs/decisions", ".project/sessions", ".agentforge/standards", ".agentforge/prompts",
 		".agents/skills", ".claude/skills", ".cursor/skills", ".cursor/rules", ".gemini/skills",
+		".opencode/skills",
 	} {
 		root := filepath.Join(project, filepath.FromSlash(dir))
 		if _, err := os.Lstat(root); errors.Is(err, os.ErrNotExist) {
@@ -237,11 +266,45 @@ func instructionFiles(project string) ([]string, error) {
 	return files, nil
 }
 
+func regularProjectFile(project, name string) error {
+	info, err := projectFileInfo(project, name)
+	if err != nil {
+		return err
+	}
+	if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
+		return fmt.Errorf("not a regular file: %s", name)
+	}
+	return nil
+}
+
+func projectFileInfo(project, name string) (os.FileInfo, error) {
+	rel := filepath.Clean(filepath.FromSlash(name))
+	if filepath.IsAbs(rel) || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return nil, fmt.Errorf("invalid project file path: %s", name)
+	}
+	parts := strings.Split(rel, string(filepath.Separator))
+	current := project
+	for _, part := range parts[:len(parts)-1] {
+		current = filepath.Join(current, part)
+		info, err := os.Lstat(current)
+		if err != nil {
+			return nil, err
+		}
+		if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
+			return nil, fmt.Errorf("unsafe project directory: %s", current)
+		}
+	}
+	return os.Lstat(filepath.Join(project, rel))
+}
+
 func isAssistantInstruction(path string) bool {
 	path = filepath.ToSlash(path)
 	base := filepath.Base(path)
 	if base == "AGENTS.md" || base == "CLAUDE.md" || base == "GEMINI.md" {
 		return true
+	}
+	if strings.HasPrefix(path, ".opencode/skills/") || strings.Contains(path, "/.opencode/skills/") {
+		return strings.EqualFold(filepath.Ext(path), ".md")
 	}
 	return (strings.HasPrefix(path, ".cursor/rules/") || strings.Contains(path, "/.cursor/rules/")) && strings.EqualFold(filepath.Ext(path), ".mdc")
 }

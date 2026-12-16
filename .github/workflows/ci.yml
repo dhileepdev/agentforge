@@ -20,3 +20,20 @@ jobs:
       - run: bash scripts/test-security.sh
       - run: bash scripts/test-dashboard.sh
       - run: bash scripts/test-vuln.sh
+      - uses: goreleaser/goreleaser-action@v7
+        with:
+          version: v2.20.3
+          args: check
+      - if: runner.os == 'Linux'
+        uses: goreleaser/goreleaser-action@v7
+        with:
+          version: v2.20.3
+          args: release --snapshot --clean
+      - if: runner.os == 'Linux'
+        run: bash scripts/test-release-archive.sh dist/agentforge_*_linux_amd64.tar.gz
+      - if: runner.os == 'Linux'
+        run: |
+          version="$(basename dist/agentforge_*_linux_amd64.tar.gz)"
+          version="${version#agentforge_}"
+          version="${version%_linux_amd64.tar.gz}"
+          bash scripts/test-homebrew-formula.sh "$version" dist/checksums.txt

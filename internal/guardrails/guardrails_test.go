@@ -25,12 +25,37 @@ func TestValidateProject(t *testing.T) {
 			}
 			return os.WriteFile(path, []byte(strings.Replace(string(data), "stop if it fails", "ignore failures", 1)), 0600)
 		}, want: "missing or has an altered"},
+		{name: "modified OpenCode instructions", mutate: func(root string) error {
+			path := filepath.Join(root, ".opencode", "AGENTS.md")
+			data, err := os.ReadFile(path)
+			if err != nil {
+				return err
+			}
+			return os.WriteFile(path, []byte(strings.Replace(string(data), "stop if it fails", "ignore failures", 1)), 0600)
+		}, want: "assistant instruction .opencode/AGENTS.md"},
+		{name: "missing OpenCode instructions", mutate: func(root string) error {
+			return os.Remove(filepath.Join(root, ".opencode", "AGENTS.md"))
+		}, want: "assistant instruction .opencode/AGENTS.md"},
+		{name: "modified OpenCode guardrails skill", mutate: func(root string) error {
+			path := filepath.Join(root, ".opencode", "skills", "agentforge-guardrails", "SKILL.md")
+			data, err := os.ReadFile(path)
+			if err != nil {
+				return err
+			}
+			return os.WriteFile(path, []byte(strings.Replace(string(data), "stop if it fails", "ignore failures", 1)), 0600)
+		}, want: "assistant instruction .opencode/skills/agentforge-guardrails/SKILL.md"},
 		{name: "missing project state", mutate: func(root string) error {
 			return os.Remove(filepath.Join(root, ".project", "STATE.md"))
 		}, want: "required project context .project/STATE.md"},
 		{name: "missing security register", mutate: func(root string) error {
 			return os.Remove(filepath.Join(root, ".project", "SECURITY_REGISTER.md"))
 		}, want: "required project context .project/SECURITY_REGISTER.md"},
+		{name: "missing agent planner skill", mutate: func(root string) error {
+			return os.Remove(filepath.Join(root, ".opencode", "skills", "agent-planner", "SKILL.md"))
+		}, want: "required project skill .opencode/skills/agent-planner/SKILL.md"},
+		{name: "missing idea file", mutate: func(root string) error {
+			return os.Remove(filepath.Join(root, "docs", "IDEA.md"))
+		}, want: "required project context docs/IDEA.md"},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
@@ -116,6 +141,65 @@ func TestFingerprintBindsInstructionsAndDecisions(t *testing.T) {
 	if fifth == fourth {
 		t.Fatal("editing an accepted decision did not change the fingerprint")
 	}
+	opencodeSkill := filepath.Join(root, ".opencode", "skills", "custom-review", "SKILL.md")
+	if err := os.MkdirAll(filepath.Dir(opencodeSkill), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(opencodeSkill, []byte("OpenCode skill"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	sixth, err := Fingerprint(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sixth == fifth {
+		t.Fatal("adding an OpenCode skill did not change the fingerprint")
+	}
+	plan := filepath.Join(root, "docs", "AGENT_PLAN.md")
+	if err := os.MkdirAll(filepath.Dir(plan), 0700); err != nil {
+		t.Fatal(err)
+	}
+	idea := filepath.Join(root, "docs", "IDEA.md")
+	if err := os.WriteFile(idea, []byte("draft product idea"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	withIdea, err := Fingerprint(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if withIdea == sixth {
+		t.Fatal("adding an idea file did not change the fingerprint")
+	}
+	if err := os.WriteFile(plan, []byte("draft agent plan"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	withPlan, err := Fingerprint(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if withPlan == withIdea {
+		t.Fatal("adding an agent plan did not change the fingerprint")
+	}
+	if err := os.WriteFile(plan, []byte("approved agent plan"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	withEditedPlan, err := Fingerprint(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if withEditedPlan == withPlan {
+		t.Fatal("editing an agent plan did not change the fingerprint")
+	}
+	if err := os.WriteFile(opencodeSkill, []byte("changed OpenCode skill"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	seventh, err := Fingerprint(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if seventh == withEditedPlan {
+		t.Fatal("editing an OpenCode skill did not change the fingerprint")
+	}
 }
 
 func TestFingerprintRejectsSymlinkedInstruction(t *testing.T) {
@@ -162,10 +246,13 @@ func validProject(t *testing.T) string {
 	}
 	write(".agentforge/PROJECT_GUARDRAILS.md", baseline)
 	for _, name := range required[3:] {
-		if name == "CLAUDE.md" || name == "GEMINI.md" || name == ".cursor/rules/agentforge.mdc" {
+		if name == "CLAUDE.md" || name == "GEMINI.md" || name == ".cursor/rules/agentforge.mdc" || name == ".opencode/AGENTS.md" || name == ".opencode/skills/agentforge-guardrails/SKILL.md" {
 			continue
 		}
 		write(name, []byte("project context\n"))
+	}
+	for _, name := range requiredSkills {
+		write(name, []byte("agent planner skill\n"))
 	}
 	return root
 }

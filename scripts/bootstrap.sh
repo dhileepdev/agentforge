@@ -67,6 +67,9 @@ copy_tree "$ROOT/standards" "$TARGET/.agentforge/standards"
 copy_tree "$ROOT/prompts" "$TARGET/.agentforge/prompts"
 copy_new "$ROOT/templates/blueprints/$BLUEPRINT/BLUEPRINT.md" "$TARGET/.agentforge/BLUEPRINT.md"
 for tool in claude cursor gemini; do copy_tree "$ROOT/adapters/$tool" "$TARGET"; done
+copy_new "$ROOT/adapters/opencode/AGENTS.md" "$TARGET/.opencode/AGENTS.md"
+copy_tree "$ROOT/adapters/opencode/skills" "$TARGET/.opencode/skills"
+copy_tree "$ROOT/skills" "$TARGET/.opencode/skills"
 for tool in .claude .cursor .gemini; do copy_tree "$ROOT/skills" "$TARGET/$tool/skills"; done
 mkdir -p "$TARGET/.agentforge"
 assert_safe_parents "$TARGET/.agentforge/PROJECT_GUARDRAILS.md"
@@ -76,7 +79,7 @@ policy_tmp="$(mktemp "$TARGET/.agentforge/.project-guardrails.XXXXXX")"
 cp "$ROOT/internal/guardrails/PROJECT_GUARDRAILS.md" "$policy_tmp"
 chmod 644 "$policy_tmp"
 mv "$policy_tmp" "$TARGET/.agentforge/PROJECT_GUARDRAILS.md"
-for instructions in AGENTS.md .agentforge/AGENTS.md CLAUDE.md GEMINI.md .cursor/rules/agentforge.mdc; do
+for instructions in AGENTS.md .agentforge/AGENTS.md CLAUDE.md GEMINI.md .cursor/rules/agentforge.mdc .opencode/AGENTS.md .opencode/skills/agentforge-guardrails/SKILL.md; do
  ensure_managed_instructions "$TARGET/$instructions"
 done
 if ! git -C "$TARGET" rev-parse --is-inside-work-tree >/dev/null 2>&1; then git init "$TARGET"; fi

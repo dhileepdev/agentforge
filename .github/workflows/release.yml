@@ -1,0 +1,57 @@
+name: Release
+on:
+  push:
+    tags:
+      - 'v*'
+permissions:
+  contents: write
+  pull-requests: write
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.27.5'
+      - name: Require a stable tag on main
+        run: |
+          set -euo pipefail
+          if [[ ! "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo 'Release tags must use stable vMAJOR.MINOR.PATCH form.' >&2
+            exit 1
+          fi
+          git fetch origin main
+          git merge-base --is-ancestor "$GITHUB_SHA" origin/main || {
+            echo 'Refusing to publish a tag whose commit is not merged to main.' >&2
+            exit 1
+          }
+      - uses: goreleaser/goreleaser-action@v7
+        with:
+          version: v2.20.3
+          args: check
+      - uses: goreleaser/goreleaser-action@v7
+        with:
+          version: v2.20.3
+          args: release --clean
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - name: Prepare Homebrew formula update
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          version="${GITHUB_REF_NAME#v}"
+          bash scripts/test-homebrew-formula.sh "$version" dist/checksums.txt
+          branch="update-homebrew-v${version}"
+          git fetch origin main
+          git switch --create "$branch" origin/main
+          bash scripts/update-homebrew-formula.sh "$version" dist/checksums.txt Formula/agentforge.rb
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add Formula/agentforge.rb
+          git commit -m "chore: update Homebrew formula for v${version}"
+          git push origin "$branch"
+          gh pr create --base main --head "$branch" --title "chore: update Homebrew formula for v${version}" --body "Updates the prebuilt, checksummed Homebrew formula to match release v${version}. Please review the generated URLs, checksums, and package contents before merging."

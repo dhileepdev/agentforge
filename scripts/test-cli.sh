@@ -8,6 +8,11 @@ af="$tmp/af"
 [[ $("$af" version) == '0.5.1' ]]
 "$af" doctor
 "$af" init --blueprint ai-agent "$tmp/project with spaces" >/dev/null
+[[ -s "$tmp/project with spaces/docs/IDEA.md" && -s "$tmp/project with spaces/docs/AGENT_PLAN.md" ]]
+[[ -s "$tmp/project with spaces/.agentforge/prompts/plan-agents-from-idea.md" ]]
+for skill_dir in .agents .claude .cursor .gemini .opencode; do
+ [[ -s "$tmp/project with spaces/$skill_dir/skills/agent-planner/SKILL.md" ]]
+done
 "$af" list | grep 'project with spaces'
 "$af" status 'project with spaces' >/dev/null
 "$af" validate 'project with spaces'

@@ -580,12 +580,15 @@ func newGitTestRepository(t *testing.T) string {
 			t.Fatal(err)
 		}
 	}
-	for _, name := range []string{"AGENTS.md", ".agentforge/AGENTS.md", "CLAUDE.md", "GEMINI.md", ".cursor/rules/agentforge.mdc"} {
+	for _, name := range []string{"AGENTS.md", ".agentforge/AGENTS.md", "CLAUDE.md", "GEMINI.md", ".cursor/rules/agentforge.mdc", ".opencode/AGENTS.md", ".opencode/skills/agentforge-guardrails/SKILL.md"} {
 		write(name, append([]byte("project instructions\n\n"), block...))
 	}
 	write(".agentforge/PROJECT_GUARDRAILS.md", baseline)
-	for _, name := range []string{".project/CONTEXT.md", ".project/STATE.md", ".project/TASKS.md", ".project/HANDOFF.md", ".project/SECURITY_REGISTER.md", "README.md"} {
+	for _, name := range []string{".project/CONTEXT.md", ".project/STATE.md", ".project/TASKS.md", ".project/HANDOFF.md", ".project/SECURITY_REGISTER.md", "docs/IDEA.md", "docs/PRD.md", "docs/AGENT_PLAN.md", "README.md"} {
 		write(name, []byte("base\n"))
+	}
+	for _, name := range []string{".agents/skills/agent-planner/SKILL.md", ".claude/skills/agent-planner/SKILL.md", ".cursor/skills/agent-planner/SKILL.md", ".gemini/skills/agent-planner/SKILL.md", ".opencode/skills/agent-planner/SKILL.md"} {
+		write(name, []byte("agent planner skill\n"))
 	}
 	runGit(t, project, "add", ".")
 	runGit(t, project, "commit", "-m", "baseline")
