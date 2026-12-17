@@ -6,6 +6,9 @@ export AGENTFORGE_HOME="$root" AGENTFORGE_CONFIG_DIR="$tmp/config"
 cd "$root"; go build -o "$tmp/af" ./cmd/agentforge
 af="$tmp/af"
 [[ $("$af" version) == '0.5.1' ]]
+"$af" --help | grep -F 'Commands:' >/dev/null
+"$af" | grep -F 'agentforge <command> [options]' >/dev/null
+"$af" run --help | grep -F -- '--revision' >/dev/null
 "$af" doctor
 "$af" init --blueprint ai-agent "$tmp/project with spaces" >/dev/null
 [[ -s "$tmp/project with spaces/docs/IDEA.md" && -s "$tmp/project with spaces/docs/AGENT_PLAN.md" ]]

@@ -12,6 +12,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -277,12 +278,91 @@ func checkpoint(p, note string) error {
 	fmt.Println(f.Name())
 	return nil
 }
+
+func printHelp(w io.Writer) {
+	fmt.Fprintln(w, `AgentForge — guarded AI-assisted engineering workflows
+
+Usage:
+  agentforge <command> [options]
+  agentforge --help
+
+Commands:
+  init [options] <path>       Initialize a project with AgentForge guardrails
+  register [options] <path>   Register an existing guarded project
+  list                        List registered projects
+  status [--all] [project]    Show project status and validate its guardrails
+  resume [project]            Print the guarded session-resume instructions
+  checkpoint --note <text>    Record an unverified session checkpoint
+  validate [project]          Validate project context and managed instructions
+  sync [project]              Synchronize supported assistant skills
+  task|context|skills <op>    Run project planning and toolkit operations
+  run <operation>             Plan and supervise an approved engineering run
+  dashboard [--port <port>]   Start the local dashboard (default: 8765)
+  doctor                      Check required tools and toolkit resources
+  version                     Print the AgentForge version
+
+Examples:
+  agentforge init ./my-project
+  agentforge validate ./my-project
+  agentforge run plan --project ./my-project --task AF-001
+  agentforge dashboard
+
+Use "agentforge run --help" for run options. Project-specific commands accept
+registered project names or filesystem paths; most default to the current directory.`)
+}
+
+func printRunHelp(w io.Writer) {
+	fmt.Fprintln(w, `Usage:
+  agentforge run <operation> [options]
+
+Operations:
+  plan        Create a reviewable execution plan
+  show        Display a run and its revision fingerprint
+  approve     Approve the current plan revision
+  start       Execute an approved run
+  submit      Bind a candidate commit to the run
+  verify      Run the configured verification command
+  review      Record human review of a verified candidate
+  merge       Merge the approved candidate
+  cancel      Cancel an active run
+  recover     Inspect and recover interrupted operations
+  list        List runs
+  capabilities Show available provider capabilities
+  abandon     Abandon a run
+  cleanup     Remove run worktree data
+  prune       Prune old run records with --yes
+
+Options:
+  --project <name-or-path>   Project to use (default ".")
+  --id <run-id>              Run identifier
+  --task <task-id>           Task identifier when planning
+  --provider <name>          Provider (default "manual")
+  --role <name>              Specialist role (default "backend-engineer")
+  --prompt <text>            Additional approved task instructions
+  --revision <fingerprint>   Revision shown by "run show"
+  --candidate <commit>       Candidate commit shown by "run show"
+  --timeout <seconds>        Execution timeout (default 300)
+  --yes                      Explicitly confirm gated operations
+  --allow-metered            Approve potential provider charges
+  --sandbox-image <image>    Digest-pinned Docker verification image
+  --days <count>             Retention days for prune (default 30)`)
+}
+
 func Run(args []string) error {
 	if len(args) == 0 {
-		return errors.New("usage: agentforge init|register|list|status|resume|checkpoint|validate|sync|doctor|version|task|context|skills")
+		printHelp(os.Stdout)
+		return nil
 	}
 	cmd := args[0]
 	a := args[1:]
+	if cmd == "--help" || cmd == "-h" || cmd == "help" {
+		printHelp(os.Stdout)
+		return nil
+	}
+	if cmd == "run" && len(a) == 1 && (a[0] == "--help" || a[0] == "-h") {
+		printRunHelp(os.Stdout)
+		return nil
+	}
 	switch cmd {
 	case "dashboard":
 		f := flag.NewFlagSet("dashboard", flag.ContinueOnError)

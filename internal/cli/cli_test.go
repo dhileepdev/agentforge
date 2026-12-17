@@ -1,10 +1,40 @@
 package cli
 
 import (
+	"bytes"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
+
+func TestPrintHelpListsPrimaryCommandsAndUsage(t *testing.T) {
+	var output bytes.Buffer
+	printHelp(&output)
+	for _, want := range []string{
+		"Usage:",
+		"agentforge <command> [options]",
+		"agentforge --help",
+		"init [options] <path>",
+		"run <operation>",
+		"dashboard [--port <port>]",
+		"agentforge run --help",
+	} {
+		if !strings.Contains(output.String(), want) {
+			t.Errorf("help output does not contain %q", want)
+		}
+	}
+}
+
+func TestPrintRunHelpListsOperationsAndSafetyFlags(t *testing.T) {
+	var output bytes.Buffer
+	printRunHelp(&output)
+	for _, want := range []string{"agentforge run <operation>", "approve", "merge", "--revision", "--candidate", "--allow-metered", "--yes"} {
+		if !strings.Contains(output.String(), want) {
+			t.Errorf("run help does not contain %q", want)
+		}
+	}
+}
 
 func TestSameProjectPathResolvesSymlinkAliases(t *testing.T) {
 	root := t.TempDir()

@@ -70,6 +70,8 @@ agentforge init --blueprint ai-agent ~/Projects/my-agent
 agentforge validate ~/Projects/my-agent
 ```
 
+Run `agentforge --help` to see the available commands and examples. Running `agentforge` without arguments shows the same help page.
+
 To create a plan from your idea, edit `docs/IDEA.md` in the new project and ask your coding assistant to follow `.agentforge/prompts/plan-agents-from-idea.md` and the `agent-planner` skill. Review `docs/AGENT_PLAN.md` and the generated prompts before starting implementation.
 
 ## What it sets up
