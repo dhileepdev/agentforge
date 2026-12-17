@@ -29,6 +29,8 @@ Constraints:
 | Task | Acceptance checks | Verification |
 |---|---|---|
 
+For projects with a user interface, select `interface-design` and `frontend-engineer`, complete `docs/DESIGN.md` before implementation, and include rendered review plus applicable responsive, keyboard, accessibility, and state checks here.
+
 ## External skill provenance
 
 None. Any external skill requires owner review before project-local installation or execution.
